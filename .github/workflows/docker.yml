@@ -1,0 +1,142 @@
+name: docker
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  base:
+    name: base-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute image names
+        run: |
+          IMAGE="ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/recaptcha-v8"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          echo "IMAGE_BASE=${IMAGE}-base" >> "$GITHUB_ENV"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build base image
+        run: docker build --target base -t "${IMAGE_BASE}:${{ matrix.arch }}" .
+
+      - name: Push base image
+        run: docker push "${IMAGE_BASE}:${{ matrix.arch }}"
+
+      - name: Save base image artifact
+        run: docker save "${IMAGE_BASE}:${{ matrix.arch }}" | gzip -1 > "recaptcha-v8-base-${{ matrix.arch }}.tar.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recaptcha-v8-docker-base-${{ matrix.arch }}
+          path: recaptcha-v8-base-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+  profile:
+    name: image-${{ matrix.profile }}-${{ matrix.arch }}
+    needs: base
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [mac, win, linux]
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute image names
+        run: |
+          IMAGE="ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/recaptcha-v8"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          echo "IMAGE_BASE=${IMAGE}-base" >> "$GITHUB_ENV"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build profile image
+        run: |
+          docker pull "${IMAGE_BASE}:${{ matrix.arch }}"
+          docker build \
+            -f Dockerfile.profile \
+            --build-arg BASE_IMAGE="${IMAGE_BASE}:${{ matrix.arch }}" \
+            --build-arg PROFILE=${{ matrix.profile }} \
+            -t "${IMAGE}:${{ matrix.profile }}-${{ matrix.arch }}" \
+            .
+
+      - name: Push profile image
+        run: docker push "${IMAGE}:${{ matrix.profile }}-${{ matrix.arch }}"
+
+      - name: Save profile image artifact
+        run: |
+          docker save "${IMAGE}:${{ matrix.profile }}-${{ matrix.arch }}" \
+            | gzip -1 > "recaptcha-v8-docker-${{ matrix.profile }}-${{ matrix.arch }}.tar.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recaptcha-v8-docker-${{ matrix.profile }}-${{ matrix.arch }}
+          path: recaptcha-v8-docker-${{ matrix.profile }}-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+  manifest:
+    name: manifest-${{ matrix.profile }}
+    needs: profile
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [mac, win, linux]
+    steps:
+      - name: Compute image name
+        run: |
+          IMAGE="ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/recaptcha-v8"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish multi-architecture profile image
+        run: |
+          docker buildx imagetools create \
+            -t "${IMAGE}:${{ matrix.profile }}" \
+            -t "${IMAGE}:${{ matrix.profile }}-latest" \
+            "${IMAGE}:${{ matrix.profile }}-amd64" \
+            "${IMAGE}:${{ matrix.profile }}-arm64"

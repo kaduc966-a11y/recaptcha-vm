@@ -1,0 +1,37 @@
+{
+  "id": "mac",
+  "engine": "chromium",
+  "transport": {
+    "impersonate": "chrome149",
+    "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+    "sec_ch_ua": "\"Google Chrome\";v=\"159\", \"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"159\"",
+    "sec_ch_ua_mobile": "?0",
+    "sec_ch_ua_platform": "\"macOS\"",
+    "accept_language": "en-US,en;q=0.9"
+  },
+  "browser": {
+    "inner_width": 1331,
+    "inner_height": 939,
+    "outer_height": 999,
+    "screen": { "width": 1710, "height": 1107, "avail_height": 999, "color_depth": 30 },
+    "device_pixel_ratio": 2
+  },
+  "navigator": {
+    "platform": "MacIntel",
+    "languages": ["en-US", "en"],
+    "hardware_concurrency": 8,
+    "device_memory": 16,
+    "max_touch_points": 0,
+    "webdriver": false,
+    "pdf_viewer_enabled": true
+  },
+  "webgl": {
+    "vendor": "Google Inc. (Apple)",
+    "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)"
+  },
+  "interaction": { "ready_delay_ms": 1000, "touch": false },
+  "timing": { "startup_ms": 119, "pending_ms": 227 },
+  "resource_timing": { "redirect": 0.0, "dns": 0.02, "connect": 0.08, "ttfb": 0.55, "download": 0.35 },
+  "timezone": "Europe/Brussels",
+  "answers": "answers/fingerprint.json"
+}

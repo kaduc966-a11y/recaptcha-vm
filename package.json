@@ -1,0 +1,11 @@
+{
+  "name": "recaptcha-v8-tools",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:integration": "bun scripts/wreq-integration.mjs"
+  },
+  "dependencies": {
+    "wreq-js": "3.3.0"
+  }
+}

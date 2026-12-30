@@ -54,6 +54,8 @@ pub struct SolveReport {
     pub challenge: &'static str,  // acquired-audio|acquired-image|none
     pub solved: &'static str,     // transcribed|none
     pub token: bool,
+    pub token_value: Option<String>,
+    pub profile: Option<String>,
     pub error: Option<String>,
 }
 
@@ -66,6 +68,8 @@ impl SolveReport {
             challenge: "none",
             solved: "none",
             token: false,
+            token_value: None,
+            profile: None,
             error: None,
         }
     }
@@ -91,6 +95,8 @@ mod tests {
             challenge: "acquired-audio",
             solved: "transcribed",
             token: true,
+            token_value: None,
+            profile: None,
             error: None,
         };
         let line = json!({

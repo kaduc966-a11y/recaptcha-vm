@@ -1,22 +1,18 @@
-//! Facade mirroring cfsolve `src/vm.rs` module split — boot / feed / invoke / snapshot —
-//! realized as REAL execution (deviation 1, DESIGN.md §9.1: the reCAPTCHA capture is a full
-//! runnable program, not a register machine to disassemble). The node:vm runner
-//! (`window/vm_runner.js`) is the reference statement of the §12 rules; this module ports it.
+//! Captured BotGuard VM execution facade (mirrors cfsolve's boot/feed/invoke split),
+//! realized on V8 with one isolate per solve and no browser process.
+//!
+//! Each `bc.txt`'s first 3 chars name the program entry ("wJo" → botguard.wJo_,
+//! "IJO" → botguard.IJO_); botguard.bg routes through it. `bg` returns {invoke, pe};
+//! the token is either the sync return of invoke or delivered asynchronously to the
+//! collector callback. `botguard.a` is the full-surface fallback entry.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use boa_engine::{JsValue, NativeFunction};
 use serde::Serialize;
 
 use crate::engine;
 use crate::window::clock::Clock;
 
-/// The §12.4-5 program interface, read from the captures: each bc.txt's first 3 chars name
-/// the program entry ("wJo" → botguard.wJo_, "IJO" → botguard.IJO_); botguard.bg routes
-/// through it. bg returns {invoke, pe}; the VM calls the arg-1 env function with 4 callbacks
-/// during its run (script_7 :243-251); the token is the RETURN of invoke's sync path
-/// (script_7's k==d branch builds "!" + base64url) or arrives through the env/collector
-/// callbacks asynchronously.
 #[derive(Debug, Serialize, Default)]
 pub struct VmOutcome {
     pub bgdata: Option<String>,
@@ -31,29 +27,28 @@ const MAX_DRAIN_PASSES: usize = 50;
 const MAX_DRAIN_EXECS: usize = 20_000;
 
 pub fn run_vm(folder: &std::path::Path, vm_name: &str, clock: &Arc<Clock>) -> anyhow::Result<VmOutcome> {
-    // The captured VM recurses deeply; the node:vm reference ran on node's large default
-    // stack. Execute on a dedicated thread with an explicit 256 MB stack (the engine
-    // selftest and both emit faces run this same path).
     let folder = folder.to_path_buf();
     let vm_name = vm_name.to_string();
     let clock = clock.clone();
     std::thread::Builder::new()
-        .stack_size(256 * 1024 * 1024)
+        .stack_size(32 * 1024 * 1024)
         .spawn(move || run_vm_inner(&folder, &vm_name, &clock))
         .expect("spawn the VM thread")
         .join()
         .map_err(|e| anyhow::anyhow!("VM thread panicked: {e:?}"))?
 }
 
-/// The --emit contract face (solve_service.py): the chain passes EXPLICIT vm.js/bc.txt
-/// paths (folder/window/assets/vm/<name>/{vm.js,bc.txt}), not the folder+name layout
-/// run_vm assumes. Same program, same §12 rules — only the acquisition differs.
-pub fn run_vm_at(vm_js_path: &std::path::Path, bc_path: &std::path::Path, clock: &Arc<Clock>) -> anyhow::Result<VmOutcome> {
+/// The --emit contract face (solve_service.py): explicit vm.js/bc.txt paths.
+pub fn run_vm_at(
+    vm_js_path: &std::path::Path,
+    bc_path: &std::path::Path,
+    clock: &Arc<Clock>,
+) -> anyhow::Result<VmOutcome> {
     let vm_js_path = vm_js_path.to_path_buf();
     let bc_path = bc_path.to_path_buf();
     let clock = clock.clone();
     std::thread::Builder::new()
-        .stack_size(256 * 1024 * 1024)
+        .stack_size(32 * 1024 * 1024)
         .spawn(move || {
             let vm_js = std::fs::read_to_string(&vm_js_path)
                 .map_err(|e| anyhow::anyhow!("vm.js unreadable ({}): {e}", vm_js_path.display()))?;
@@ -71,235 +66,227 @@ pub fn run_vm_at(vm_js_path: &std::path::Path, bc_path: &std::path::Path, clock:
 fn run_vm_inner(folder: &std::path::Path, vm_name: &str, clock: &Arc<Clock>) -> anyhow::Result<VmOutcome> {
     let vm_dir = folder.join("assets").join("vm").join(vm_name);
     let vm_js = std::fs::read_to_string(vm_dir.join("vm.js"))
-        .map_err(|e| anyhow::anyhow!("vm.js unreadable ({}): {e}", vm_dir.display()))?; // UNMODIFIED source
+        .map_err(|e| anyhow::anyhow!("vm.js unreadable ({}): {e}", vm_dir.join("vm.js").display()))?;
     let bc = std::fs::read_to_string(vm_dir.join("bc.txt"))
-        .map_err(|e| anyhow::anyhow!("bc.txt unreadable ({}): {e}", vm_dir.display()))?
+        .map_err(|e| anyhow::anyhow!("bc.txt unreadable ({}): {e}", vm_dir.join("bc.txt").display()))?
         .trim()
-        .to_string(); // §12.4: utf8, trim only
+        .to_string();
     run_vm_program(vm_js, bc, clock.clone())
 }
 
 fn run_vm_program(vm_js: String, bc: String, clock: Arc<Clock>) -> anyhow::Result<VmOutcome> {
     let prefix = format!("{}_", &bc[..3.min(bc.len())]);
+    let mut isolate = engine::new_isolate();
+    let isolate = &mut isolate;
+    v8::scope!(let scope, isolate);
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
 
-    let mut out = VmOutcome { prefix, booted: false, ..Default::default() };
+    let mut out = VmOutcome {
+        prefix,
+        ..Default::default()
+    };
+    let result = run_v8(scope, &mut out, &vm_js, &bc, &clock);
+    engine::end_host();
+    result?;
+    Ok(out)
+}
 
-    let mut realm = engine::boot(&clock)?;
-
-    // §12.3 boot — run the UNMODIFIED source; assert the registration markers
-    engine::eval_script(&mut realm.ctx, &format!("{}/vm.js", out.prefix.trim_end_matches('_')), &vm_js)
-        .map_err(|e| anyhow::anyhow!("boot: {e}"))?;
+fn run_v8<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    out: &mut VmOutcome,
+    vm_js: &str,
+    bc: &str,
+    clock: &Arc<Clock>,
+) -> anyhow::Result<()> {
+    engine::boot(scope, clock)?;
+    engine::eval_script(scope, "vm.js", vm_js)?;
     out.booted = true;
 
-    let botguard = realm.ctx
-        .global_object()
-        .get(boa_engine::JsString::from("botguard"), &mut realm.ctx)
-        .map_err(|e| anyhow::anyhow!("read botguard: {e}"))?;
-    let botguard_obj = botguard
-        .as_object()
-        .ok_or_else(|| anyhow::anyhow!("boot: botguard is not an object"))?;
-    let m = botguard_obj
-        .get(boa_engine::JsString::from("m"), &mut realm.ctx)
-        .map_err(|e| anyhow::anyhow!("read botguard.m: {e}"))?;
-    if m.as_number() != Some(41.0) {
-        anyhow::bail!("boot: botguard.m !== 41 ({:?})", m.as_number());
+    let global = scope.get_current_context().global(scope);
+    let botguard_val = engine::get_property(scope, global, "botguard")
+        .map_err(|e| anyhow::anyhow!("boot: {e}"))?;
+    let botguard = v8::Local::<v8::Object>::try_from(botguard_val)
+        .map_err(|_| anyhow::anyhow!("boot: botguard is not an object"))?;
+
+    let m = engine::get_property(scope, botguard, "m")?
+        .int32_value(scope)
+        .unwrap_or(-1);
+    if m != 41 {
+        anyhow::bail!("boot: botguard.m !== 41 ({m})");
     }
-    let program_fn = botguard_obj
-        .get(boa_engine::JsString::from(out.prefix.clone()), &mut realm.ctx)
+
+    let program_name = out.prefix.trim_end_matches('_');
+    let _ = program_name;
+    let handler = engine::get_property(scope, botguard, &out.prefix)
         .map_err(|e| anyhow::anyhow!("read botguard.{}: {e}", out.prefix))?;
-    if program_fn.as_callable().is_none() {
+    if !handler.is_function() {
         anyhow::bail!("boot: botguard.{} is not a function (handler arity)", out.prefix);
     }
 
-    // §12.4 arg wiring — the env function is an observe-only recorder; no VM intrinsic or
-    // VM function is patched (§12.6). The collector records the async token delivery.
-    // SAFETY: the closures capture only Rust state (Arc<Mutex<Vec<…>>> / Arc<Mutex<Option<String>>>
-    // holding Strings) — no GC-traceable JsValues — boa's stated from_closure invariant.
-    let env_state: Arc<Mutex<Vec<boa_engine::JsObject>>> = Arc::new(Mutex::new(Vec::new()));
-    let env_state2 = env_state.clone();
-    let env_fn_native = unsafe {
-        NativeFunction::from_closure(move |_this, args: &[JsValue], _ctx| {
-            for a in args {
-                if let Some(o) = a.as_callable() {
-                    env_state2.lock().expect("env state").push(o.clone());
-                }
-            }
-            Ok(JsValue::undefined())
-        })
-    };
-    let env_fn = JsValue::from(env_fn_native.to_js_function(realm.ctx.realm()));
+    let env_fn = engine::env_function(scope)
+        .ok_or_else(|| anyhow::anyhow!("create env function"))?;
+    let collector_fn = engine::collector_function(scope)
+        .ok_or_else(|| anyhow::anyhow!("create collector function"))?;
+    let timing_fn = engine::noop_function(scope)
+        .ok_or_else(|| anyhow::anyhow!("create timing function"))?;
 
-    let delivered: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let delivered2 = delivered.clone();
-    let collector_native = unsafe {
-        NativeFunction::from_closure(move |_this, args: &[JsValue], _ctx| {
-            if let Some(s) = args.first().and_then(|v| v.as_string()) {
-                let s = s.to_std_string_escaped();
-                if s.starts_with('!') {
-                    *delivered2.lock().expect("delivered state") = Some(s);
-                }
-            }
-            Ok(JsValue::undefined())
-        })
-    };
-    let collector_fn = JsValue::from(collector_native.to_js_function(realm.ctx.realm()));
+    let two_elem = engine::eval_script(scope, "twoElem", "[(function(){}),(function(){})]")?
+        .ok_or_else(|| anyhow::anyhow!("build twoElem: no value"))?;
+    let bc_val: v8::Local<v8::Value> = v8::String::new(scope, bc)
+        .ok_or_else(|| anyhow::anyhow!("bc string allocation"))?
+        .into();
+    let cfg_json: v8::Local<v8::Value> = v8::String::new(scope, "{\"t\":30000}")
+        .expect("cfg string")
+        .into();
+    let undefined: v8::Local<v8::Value> = v8::undefined(scope).into();
+    let null: v8::Local<v8::Value> = v8::null(scope).into();
+    let empty: v8::Local<v8::Value> = v8::String::new(scope, "").expect("empty string").into();
 
-    let timing_cb = JsValue::from(
-        NativeFunction::from_fn_ptr(|_, _, _| Ok(JsValue::undefined())).to_js_function(realm.ctx.realm()),
-    ); // §12.4 arg4 (qC carrier) — observer no-op
-
-    let two_elem = realm.ctx
-        .eval(boa_engine::Source::from_bytes(b"[(function(){}),(function(){})]"))
-        .map_err(|e| anyhow::anyhow!("build twoElem: {e}"))?; // §12.4 arg5
-    let cfg_json = JsValue::from(boa_engine::JsString::from("{\"t\":30000}")); // §12.4 arg6 ({"t": timeoutMs})
-
-    // entry 1 — botguard.bg (the registered program face; script_1's L1 / script_7's $p)
-    let bg_args = vec![
-        JsValue::from(boa_engine::JsString::from(bc.clone())),
-        env_fn.clone(),
-        JsValue::undefined(),
-        JsValue::undefined(),
-        timing_cb.clone(),
-        two_elem.clone(),
-        cfg_json.clone(),
-        JsValue::undefined(),
+    let bg_args: Vec<v8::Local<v8::Value>> = vec![
+        bc_val,
+        env_fn.into(),
+        undefined,
+        undefined,
+        timing_fn.into(),
+        two_elem,
+        cfg_json,
+        undefined,
     ];
-    let prog = botguard_obj
-        .get(boa_engine::JsString::from("bg"), &mut realm.ctx)
-        .map_err(|e| anyhow::anyhow!("read botguard.bg: {e}"))?;
-    match prog.as_callable() {
-        Some(bg_call) => {
-            let prog_val = bg_call
-                .call(&JsValue::from(botguard_obj.clone()), &bg_args, &mut realm.ctx)
-                .map_err(|e| {
-                    out.errors.push(format!("bg entry: {e}"));
-                    anyhow::anyhow!("bg entry: {e}")
-                })
-                .unwrap_or(JsValue::undefined());
-            if let Some(prog_obj) = prog_val.as_object() {
-                let invoke = prog_obj.get(boa_engine::JsString::from("invoke"), &mut realm.ctx).ok();
-                if let Some(invoke_fn) = invoke.and_then(|v| v.as_callable().map(|c| c.clone())) {
-                    // sync path (script_1's L1: if(!B) return B=X(z); script_7's k==d builds "!" + …)
-                    let sync_args = vec![JsValue::null(), JsValue::undefined(), JsValue::from(boa_engine::JsString::from(""))];
-                    match invoke_fn.call(&JsValue::undefined(), &sync_args, &mut realm.ctx) {
-                        Ok(tok) => {
-                            if let Some(s) = tok.as_string() {
-                                let s = s.to_std_string_escaped();
-                                if s.starts_with('!') {
-                                    out.bgdata = Some(s);
-                                } else if s.starts_with("E:") {
-                                    // the VM's own error path (VR builds "E:"+msg+":"+stack) —
-                                    // "a token came out" proves nothing (§12.6)
-                                    out.errors.push(format!("vm-internal: {}", &s[..s.len().min(120)]));
-                                    out.notes.push(format!("sync invoke returned the VM error string ({})", &s[..s.len().min(60)]));
-                                } else {
-                                    out.notes.push(format!("sync invoke returned a string (len {})", s.len()));
-                                }
-                            } else if !tok.is_undefined() && !tok.is_null() {
-                                out.notes.push(format!("sync invoke returned {}", tok.type_of()));
-                            }
+
+    // Entry 1 — botguard.bg (the registered program face).
+    let bg_val = engine::get_property(scope, botguard, "bg")?;
+    let bg_fn = v8::Local::<v8::Function>::try_from(bg_val)
+        .map_err(|_| anyhow::anyhow!("boot: botguard.bg is not a function"))?;
+    match engine::call_function(scope, bg_fn, botguard.into(), &bg_args) {
+        Ok(Some(prog_val)) => {
+            if let Ok(prog_obj) = v8::Local::<v8::Object>::try_from(prog_val) {
+                match engine::get_property(scope, prog_obj, "invoke")
+                    .ok()
+                    .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
+                {
+                    Some(invoke_fn) => {
+                        let recv: v8::Local<v8::Value> = v8::undefined(scope).into();
+                        let sync_args = [null, undefined, empty];
+                        match engine::call_function(scope, invoke_fn, recv, &sync_args) {
+                            Ok(Some(tok)) => observe_sync_token(scope, tok, out),
+                            Ok(None) => {}
+                            Err(error) => out.errors.push(format!("invoke-sync: {error}")),
                         }
-                        Err(e) => out.errors.push(format!("invoke-sync: {e}")),
-                    }
-                    // async path (script_1's f(): F(function(w){…S(w)}, z) — the token is
-                    // delivered to the FIRST argument's callback) with event-loop drains,
-                    // because the VM scheduler runs its steps via setImmediate
-                    if out.bgdata.is_none() {
-                        let async_args = vec![JsValue::from(collector_fn.clone()), JsValue::from(true), JsValue::from(boa_engine::JsString::from(""))];
-                        if let Err(e) = invoke_fn.call(&JsValue::undefined(), &async_args, &mut realm.ctx) {
-                            out.errors.push(format!("invoke-async: {e}"));
+                        if out.bgdata.is_none() {
+                            engine::reset_delivered();
+                            let async_args = [collector_fn.into(), v8::Boolean::new(scope, true).into(), empty];
+                            if let Err(error) = engine::call_function(scope, invoke_fn, recv, &async_args) {
+                                out.errors.push(format!("invoke-async: {error}"));
+                            }
+                            drain_for_token(scope, out);
                         }
-                        for _ in 0..MAX_DRAIN_PASSES {
-                            if out.bgdata.is_some() {
-                                break;
-                            }
-                            realm.drain(MAX_DRAIN_EXECS);
-                            if let Some(d) = delivered.lock().expect("delivered").clone() {
-                                out.bgdata = Some(d);
-                            }
+                        if out.bgdata.is_none() {
+                            out.notes.push("bg entry: no \"!\" token after sync + async with drained waits".into());
                         }
                     }
-                    if out.bgdata.is_none() {
-                        out.notes.push("bg entry: no \"!\" token after sync + async with drained waits".into());
+                    None => {
+                        out.notes.push("bg entry returned no invoke() function".into());
+                        out.errors.push("vm_handler_arity: bg returned no invoke()".into());
                     }
-                } else {
-                    out.notes.push("bg entry returned no invoke() function".into());
-                    out.errors.push("vm_handler_arity: bg returned no invoke()".into());
                 }
-            } else if prog_val.is_undefined() {
-                // bg threw above and was recorded; nothing more to do here
-            } else {
-                out.notes.push(format!("bg entry returned {}", prog_val.type_of()));
+            } else if !prog_val.is_undefined() && !prog_val.is_null() {
+                out.notes.push("bg entry returned a non-object".into());
             }
         }
-        None => {
-            out.notes.push("botguard.bg is not a function".into());
-            out.errors.push("vm_handler_arity: botguard.bg missing".into());
-        }
+        Ok(None) => {}
+        Err(error) => out.errors.push(format!("bg entry: {error}")),
     }
 
-    // entry 2 — the full-surface `a` entry (XQ/wz with §12.4's traced arg positions)
+    // Entry 2 — the full-surface `a` entry.
     if out.bgdata.is_none() {
-        let a_args = vec![
-            JsValue::from(boa_engine::JsString::from(bc)),
-            env_fn,
-            JsValue::undefined(),
-            JsValue::undefined(),
-            timing_cb,
-            two_elem,
-            cfg_json,
-            JsValue::undefined(),
-        ];
-        let a_fn = botguard_obj.get(boa_engine::JsString::from("a"), &mut realm.ctx).ok();
-        match a_fn.and_then(|v| v.as_callable().map(|c| c.clone())) {
-            Some(a_call) => {
-                let inst = a_call
-                    .call(&JsValue::from(botguard_obj.clone()), &a_args, &mut realm.ctx)
-                    .map_err(|e| {
-                        out.errors.push(format!("a entry: {e}"));
-                        anyhow::anyhow!("a entry: {e}")
-                    })
-                    .unwrap_or(JsValue::undefined());
-                let invoke_fn = if let Some(arr) = inst.as_object() {
-                    if arr.is_array() {
-                        arr.get(0, &mut realm.ctx).ok().and_then(|v| v.as_callable().map(|c| c.clone()))
+        let a_val = engine::get_property(scope, botguard, "a")?;
+        let a_fn = v8::Local::<v8::Function>::try_from(a_val)
+            .map_err(|_| anyhow::anyhow!("boot: botguard.a is not a function"))?;
+        match engine::call_function(scope, a_fn, botguard.into(), &bg_args) {
+            Ok(Some(inst_val)) => {
+                let invoke = if let Ok(inst_obj) = v8::Local::<v8::Object>::try_from(inst_val) {
+                    if inst_val.is_array() {
+                        let index = v8::Integer::new(scope, 0);
+                        inst_obj.get(scope, index.into())
                     } else {
-                        arr.get(boa_engine::JsString::from("invoke"), &mut realm.ctx)
-                            .ok()
-                            .and_then(|v| v.as_callable().map(|c| c.clone()))
+                        engine::get_property(scope, inst_obj, "invoke").ok()
                     }
                 } else {
                     None
                 };
-                if let Some(invoke_fn) = invoke_fn {
-                    let collector_args = vec![JsValue::from(collector_fn)];
-                    if let Err(e) = invoke_fn.call(&JsValue::undefined(), &collector_args, &mut realm.ctx) {
-                        out.errors.push(format!("a-invoke: {e}"));
-                    }
-                    for _ in 0..MAX_DRAIN_PASSES {
-                        if out.bgdata.is_some() {
-                            break;
+                match invoke.and_then(|value| v8::Local::<v8::Function>::try_from(value).ok()) {
+                    Some(invoke_fn) => {
+                        let recv: v8::Local<v8::Value> = v8::undefined(scope).into();
+                        engine::reset_delivered();
+                        let args = [collector_fn.into()];
+                        match engine::call_function(scope, invoke_fn, recv, &args) {
+                            Ok(Some(tok)) => observe_sync_token(scope, tok, out),
+                            Ok(None) => {}
+                            Err(error) => out.errors.push(format!("a-invoke: {error}")),
                         }
-                        realm.drain(MAX_DRAIN_EXECS);
-                        if let Some(d) = delivered.lock().expect("delivered").clone() {
-                            out.bgdata = Some(d);
+                        if out.bgdata.is_none() {
+                            drain_for_token(scope, out);
+                        }
+                        if out.bgdata.is_none() {
+                            out.notes.push("a entry: no \"!\" token after sync + drained waits".into());
                         }
                     }
-                    if out.bgdata.is_none() {
-                        out.notes.push("a entry: no \"!\" token after sync + drained waits".into());
+                    None => {
+                        out.notes.push("a entry returned no invocable function".into());
+                        out.errors.push("vm_handler_arity: a entry returned no invoke".into());
                     }
-                } else {
-                    out.notes.push("a entry returned no invocable function".into());
-                    out.errors.push("vm_handler_arity: a entry returned no invoke".into());
                 }
             }
-            None => {
-                out.notes.push("botguard.a is not a function".into());
-                out.errors.push("vm_handler_arity: botguard.a missing".into());
-            }
+            Ok(None) => {}
+            Err(error) => out.errors.push(format!("a entry: {error}")),
         }
     }
 
-    out.timer_execs = realm.drain(MAX_DRAIN_EXECS);
-    Ok(out)
+    let drained = engine::drain(scope, MAX_DRAIN_EXECS);
+    out.timer_execs += drained;
+    Ok(())
+}
+
+fn observe_sync_token<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    tok: v8::Local<'s, v8::Value>,
+    out: &mut VmOutcome,
+) {
+    if tok.is_string() {
+        if let Ok(text) = v8::Local::<v8::String>::try_from(tok) {
+            let text = text.to_rust_string_lossy(scope);
+            if text.starts_with('!') {
+                out.bgdata = Some(text);
+            } else if text.starts_with("E:") {
+                out.errors.push(format!("vm-internal: {}", &text[..text.len().min(120)]));
+                out.notes.push(format!(
+                    "sync invoke returned the VM error string ({})",
+                    &text[..text.len().min(60)]
+                ));
+            } else {
+                out.notes.push(format!("sync invoke returned a string (len {})", text.len()));
+            }
+        }
+    } else if !tok.is_undefined() && !tok.is_null() {
+        out.notes.push("sync invoke returned a non-string".into());
+    }
+}
+
+fn drain_for_token<'s>(scope: &mut v8::PinScope<'s, '_>, out: &mut VmOutcome) {
+    for _ in 0..MAX_DRAIN_PASSES {
+        if out.bgdata.is_some() {
+            break;
+        }
+        let executed = engine::drain(scope, MAX_DRAIN_EXECS);
+        out.timer_execs += executed;
+        if out.bgdata.is_none() {
+            if let Some(delivered) = engine::take_delivered() {
+                out.bgdata = Some(delivered);
+            }
+        }
+        if executed == 0 {
+            break;
+        }
+    }
 }

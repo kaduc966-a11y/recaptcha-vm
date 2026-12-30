@@ -4,9 +4,6 @@
 use anyhow::{bail, Context as _, Result};
 use serde::Deserialize;
 
-/// The one wire UA of the whole folder (rule 7) — every profile must agree with it.
-pub const CHAIN_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
@@ -20,6 +17,8 @@ pub struct Profile {
     pub timing: Timing,
     #[serde(default)]
     pub resource_timing: Option<ResourceTiming>,
+    #[serde(default)]
+    pub timezone: Option<String>,
     #[serde(default)]
     pub answers: Option<String>,
 }
@@ -106,8 +105,18 @@ pub struct ResourceTiming {
     pub download: f64,
 }
 
+pub fn resolve_id(profile_id: &str) -> &str {
+    match profile_id {
+        "" | "chrome-win" | "win32" | "windows" => "win",
+        "chrome-mac" | "macos" | "darwin" => "mac",
+        "chrome-linux" | "linux64" => "linux",
+        other => other,
+    }
+}
+
 pub fn load(folder: &std::path::Path, profile_id: &str) -> Result<Profile> {
-    let path = folder.join("profiles").join(format!("{profile_id}.json"));
+    let id = resolve_id(profile_id);
+    let path = folder.join("profiles").join(format!("{id}.json"));
     let text = std::fs::read_to_string(&path)
         .with_context(|| format!("profile {}: unreadable", path.display()))?;
     let prof: Profile = serde_json::from_str(&text)
@@ -116,16 +125,16 @@ pub fn load(folder: &std::path::Path, profile_id: &str) -> Result<Profile> {
     Ok(prof)
 }
 
-/// Cross-checks on load — a failure names the field (browser.rs:170-194 pattern).
+/// Cross-checks on load — a failure names the field.
 pub fn validate(p: &Profile) -> Result<()> {
+    if p.id.is_empty() {
+        bail!("profile: id missing");
+    }
     if p.engine != "chromium" && p.engine != "webkit" {
         bail!("profile {}: engine must be chromium|webkit (got {})", p.id, p.engine);
     }
-    if p.transport.user_agent != CHAIN_UA {
-        bail!(
-            "profile {}: transport.user_agent must equal the chain UA (rule 7) — a profile whose UA the chain never sends fails validation and the runner falls back to chrome-win",
-            p.id
-        );
+    if p.transport.user_agent.trim().is_empty() {
+        bail!("profile {}: transport.user_agent missing", p.id);
     }
     if p.transport.impersonate.is_empty() {
         bail!("profile {}: transport.impersonate missing", p.id);
@@ -136,13 +145,13 @@ pub fn validate(p: &Profile) -> Result<()> {
     Ok(())
 }
 
-/// The §11.1 fallback: the selected profile fails validation → chrome-win.
+/// Validate-then-fallback: any broken profile falls back to `win`.
 pub fn load_with_fallback(folder: &std::path::Path, profile_id: &str) -> Result<(Profile, Option<String>)> {
     match load(folder, profile_id) {
         Ok(p) => Ok((p, None)),
-        Err(e) if profile_id != "chrome-win" => {
-            let fallback = load(folder, "chrome-win")
-                .with_context(|| format!("selected profile {profile_id} failed AND chrome-win fallback failed: {e}"))?;
+        Err(e) if resolve_id(profile_id) != "win" => {
+            let fallback = load(folder, "win")
+                .with_context(|| format!("selected profile {profile_id} failed AND win fallback failed: {e}"))?;
             Ok((fallback, Some(profile_id.to_string())))
         }
         Err(e) => Err(e),

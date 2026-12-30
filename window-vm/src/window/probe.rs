@@ -128,6 +128,29 @@ pub struct ProbeSurface {
     pub filler: usize,
 }
 
+
+fn parse_sec_ch_ua(raw: &str, fallback_version: &str) -> Vec<(String, String)> {
+    let mut brands = Vec::new();
+    for part in raw.split(',') {
+        let part = part.trim();
+        if let Some((brand, version)) = part.split_once(";v=") {
+            let brand = brand.trim().trim_matches('"').to_string();
+            let version = version.trim().trim_matches('"').to_string();
+            if !brand.is_empty() {
+                brands.push((brand, version));
+            }
+        }
+    }
+    if brands.is_empty() {
+        brands = vec![
+            ("Not_A Brand".into(), "8".into()),
+            ("Chromium".into(), fallback_version.into()),
+            ("Google Chrome".into(), fallback_version.into()),
+        ];
+    }
+    brands
+}
+
 fn count_keywords(text: &str) -> i64 {
     if text.is_empty() {
         return 0;
@@ -259,7 +282,22 @@ impl ProbeSurface {
             69 => Value::Null,       // session token — never shipped (rule 2)
             70 => json!([]),         // monetary amounts
             71 => json!([(4_300_000.0 + self.clock.raw_ms() * 1000.0).round() as i64, 1_200_000_000i64, 380_000_000i64]),
-            72 => json!([[["Not_A Brand", "8"], ["Chromium", "120"], ["Google Chrome", "120"]], 0, if p.navigator.platform == "Win32" { "Windows" } else { "macOS" }]),
+            72 => {
+                let version = p
+                    .transport
+                    .user_agent
+                    .split("Chrome/")
+                    .nth(1)
+                    .and_then(|rest| rest.split('.').next())
+                    .unwrap_or("159");
+                let brands = parse_sec_ch_ua(&p.transport.sec_ch_ua, version);
+                let platform = match p.navigator.platform.as_str() {
+                    "Win32" | "Windows" => "Windows",
+                    "Linux x86_64" | "Linux" => "Linux",
+                    _ => "macOS",
+                };
+                json!([brands, 0, platform])
+            }
             73 => json!([[Value::Null, 3, 0, p.transport.user_agent], Value::Null, Value::Null]),
             77 => json!(now_epoch),
             78 => json!(serde_json::to_string("").unwrap_or_default()),

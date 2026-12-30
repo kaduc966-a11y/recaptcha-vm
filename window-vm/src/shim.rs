@@ -6,9 +6,34 @@
 //! step 4b). The interpreter resolves RC_PYTHON → python3 → python (§6.1 RC_PYTHON).
 
 use anyhow::{Context as _, Result};
-use std::io::Write;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+
+struct TranscriberWorker {
+    _child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+static WORKERS: OnceLock<Mutex<HashMap<String, TranscriberWorker>>> = OnceLock::new();
+
+fn spawn_worker(exe: &str, model: &str) -> Result<TranscriberWorker> {
+    let root = project_root()?;
+    let mut child = Command::new(exe)
+        .args(["solve_service.py", "worker", "--model", model])
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .with_context(|| format!("spawn {exe} solve_service.py worker --model {model}"))?;
+    let stdin = child.stdin.take().context("transcriber stdin unavailable")?;
+    let stdout = BufReader::new(child.stdout.take().context("transcriber stdout unavailable")?);
+    Ok(TranscriberWorker { _child: child, stdin, stdout })
+}
 
 pub fn resolve_python() -> String {
     if let Ok(p) = std::env::var("RC_PYTHON") {
@@ -31,43 +56,68 @@ pub fn resolve_python() -> String {
     "python".to_string()
 }
 
-/// The whisper shim: MP3 bytes in → the CLEANED transcript out (single line). The shim's
-/// transcribe face already applies the audio_solve.py:80-96 cleaning; the engine re-applies
-/// the idempotent cleaner so the final answer shape is owned here. Called synchronously
-/// from a blocking task — the child is reaped by wait_with_output.
+/// The persistent whisper shim: MP3 bytes in → the CLEANED transcript out. One Python
+/// worker per model stays alive for the process lifetime (model loaded once, reused across
+/// rounds and server requests) instead of paying import + model load on every solve.
 pub fn transcribe(mp3_bytes: &[u8], model: &str, dump_dir: Option<&Path>) -> Result<String> {
     use base64::Engine as _;
     let b64 = base64::engine::general_purpose::STANDARD.encode(mp3_bytes);
-    if let Some(d) = dump_dir {
-        let _ = std::fs::write(d.join("challenge.mp3"), mp3_bytes);
+    if let Some(dir) = dump_dir {
+        let _ = std::fs::create_dir_all(dir);
+        let _ = std::fs::write(dir.join("challenge.mp3"), mp3_bytes);
     }
     let exe = resolve_python();
-    let mut child = Command::new(&exe)
-        .args(["solve_service.py", "transcribe", "--audio-b64", "-", "--model", model])
-        .current_dir(project_root()?)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .with_context(|| format!("spawn {exe} solve_service.py transcribe"))?;
-    {
-        let stdin = child.stdin.as_mut().expect("stdin piped");
-        stdin.write_all(b64.as_bytes()).context("pipe MP3 b64 to the shim")?;
-    } // stdin dropped here → EOF → the shim decodes
-    let out = child
-        .wait_with_output()
-        .context("wait for the transcribe shim")?;
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    eprintln!(
-        "[transcribe] shim rc={} cleaned={:?}",
-        out.status.code().unwrap_or(-1),
-        &text[..text.len().min(60)]
-    );
-    // exit 0 on ANY transcript (even empty — the engine decides); 2 = crash (§13)
-    match out.status.code() {
-        Some(0) => Ok(text),
-        Some(_) => Err(anyhow::anyhow!("transcribe shim exit {}", out.status.code().unwrap_or(-1))),
-        None => Err(anyhow::anyhow!("transcribe shim killed by signal")),
+    let key = model.to_string();
+    let mut workers = WORKERS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .map_err(|_| anyhow::anyhow!("transcriber worker table poisoned"))?;
+    let mut last_error = None;
+    for attempt in 0..2 {
+        if !workers.contains_key(&key) {
+            workers.insert(key.clone(), spawn_worker(&exe, &key)?);
+        }
+        let worker = workers.get_mut(&key).expect("worker inserted");
+        let exchange = (|| -> Result<String> {
+            worker.stdin.write_all(b64.as_bytes())?;
+            worker.stdin.write_all(b"\n")?;
+            worker.stdin.flush()?;
+            let mut line = String::new();
+            let read = worker.stdout.read_line(&mut line)?;
+            if read == 0 {
+                anyhow::bail!("transcriber worker closed stdout");
+            }
+            let reply: serde_json::Value = serde_json::from_str(line.trim())
+                .with_context(|| format!("worker reply is not JSON: {:?}", line.trim()))?;
+            if reply.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                anyhow::bail!(
+                    "worker error: {}",
+                    reply.get("error").and_then(|v| v.as_str()).unwrap_or("unknown")
+                );
+            }
+            Ok(reply
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string())
+        })();
+        match exchange {
+            Ok(text) => {
+                eprintln!(
+                    "[transcribe] worker model={model} cleaned={:?}",
+                    &text[..text.len().min(60)]
+                );
+                return Ok(text);
+            }
+            Err(error) => {
+                // Drop the dead worker; retry once on a fresh process.
+                workers.remove(&key);
+                eprintln!("[transcribe] worker failed (attempt {}): {error}", attempt + 1);
+                last_error = Some(error);
+            }
+        }
     }
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("transcriber unavailable")))
 }
 
 /// The YOLO/CLIP classify shim: base64 JPEG + target labels → {"indices":[…]} on success,

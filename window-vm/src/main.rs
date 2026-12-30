@@ -6,11 +6,8 @@
 //!   window-vm emit-window --url <page> --sitekey <key> [--anchor-keys k18,k31]
 //!                         [--profile] [--answers] [--vm] [--page-context] [--json-only]
 //!   window-vm --selftest
-//!   window-vm --selftest-vm                                  (§19 offline sandbox gate)
-//!   window-vm --vm-sandbox --ainput <json> [--release-js <p>] (§19 live sandbox run)
 //!   window-vm --emit --url <page> --sitekey <key> --profile <path> --answers <path>
 //!             --vm <vm.js> --bc <bc.txt> [--json-only] [--anchor-keys k18,k31]
-//!             [--ainput <json>] [--release-js <p>]           (§19 the solve_service contract)
 //!
 //! stdout contract (§6.4/§10.5): per-step JSON events + the final RC_SOLVE line (solve), or
 //! exactly one WINDOW_JSON as the last line (emit-window / --emit). Diagnostics → stderr only.
@@ -23,10 +20,11 @@ mod engine;
 mod js;
 mod protobuf;
 mod requests;
+mod server;
 mod shim;
 mod transport;
+mod v3;
 mod vm;
-mod vm_sandbox;
 mod window;
 
 /// Allocator diagnostics for the sandbox boot (VM_SANDBOX_ALLOCDIAG=1): boa attempts REAL
@@ -94,19 +92,15 @@ use crate::window::profile::Profile;
 struct Cli {
     #[arg(long, help = "offline engine gate (§9.3): profile+answers+VM+template+hash known-answers, no network")]
     selftest: bool,
-    #[arg(long, help = "§19 offline vm-sandbox gate: runs the sb.html recipe on the bundled recap.js \
-                        with a synthetic ainput fixture built from the embedded constants; exit 0 required")]
-    selftest_vm: bool,
-    #[arg(long, requires = "ainput", help = "§19: run the ReCaptcha-VM sandbox live — prints the sandbox JSON \
-                        (payload slots + consumer keys) as the last stdout line")]
-    vm_sandbox: bool,
-    /// §19 — the anchor ainput array (the 32-element recaptcha.anchor.Main.init argument)
-    /// as a JSON file; a bare array or {"ainput": [...]} are both accepted.
+    /// run the HTTP solve server (GET /health, POST /solve -> token), no dumps written
     #[arg(long)]
-    ainput: Option<PathBuf>,
-    #[arg(long, help = "§19: a live release bundle to run instead of the bundled recap.js \
-                        (preferred when provided — the live release matches the current anchor)")]
-    release_js: Option<PathBuf>,
+    server: bool,
+    #[arg(long, value_name = "ADDR", help = "--server listen address (default env RC_LISTEN/CF_LISTEN or 127.0.0.1:8080)")]
+    listen: Option<String>,
+    #[arg(long, help = "--server max simultaneous solves (default env RC_CONCURRENCY/CF_CONCURRENCY or CPU count)")]
+    concurrency: Option<usize>,
+    #[arg(long, help = "--server max queued solves waiting for a slot (default env RC_QUEUE/CF_QUEUE or 100)")]
+    queue: Option<usize>,
     /// §19 — the solve_service.py emit contract (its argv is exactly: --emit --url --sitekey
     /// --profile <path> --answers <path> --vm <vm.js> --bc <bc.txt> --json-only
     /// [--anchor-keys k18,k31]). Implemented here so solve_service needs no change.
@@ -140,15 +134,15 @@ enum Command {
         url: String,
         #[arg(long)]
         sitekey: String,
-        #[arg(long, default_value = "chrome-win")]
+        #[arg(long, default_value = "win")]
         profile: String,
         #[arg(long, default_value = "script_7")]
         vm: String,
         #[arg(long, help = "JSON {head_bloom?, page_text?} from the broker's scrape")]
         page_context: Option<PathBuf>,
-        #[arg(long, default_value_t = 4)]
+        #[arg(long, default_value_t = 8)]
         rounds: u32,
-        #[arg(long, default_value = "tiny.en")]
+        #[arg(long, default_value = "parakeet-v2")]
         model: String,
         #[arg(long, default_value = "demo")]
         mode: String,
@@ -170,6 +164,22 @@ enum Command {
         #[arg(long)]
         proxy: Option<String>,
     },
+    /// reCAPTCHA v3 pure-HTTP solve (anchor -> reload); prints one JSON line with the token
+    SolveV3 {
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        sitekey: String,
+        #[arg(long, default_value = "")]
+        action: String,
+        #[arg(long, default_value = "api2", help = "v3 endpoint: api2 (standard) or enterprise")]
+        endpoint: String,
+        #[arg(long, default_value = "win")]
+        profile: String,
+        /// optional egress proxy for the WHOLE session; e.g. http://host:port
+        #[arg(long)]
+        proxy: Option<String>,
+    },
     /// fully offline WINDOW_JSON producer (§14.1) — never prints RC_SOLVE
     EmitWindow {
         #[arg(long)]
@@ -178,7 +188,7 @@ enum Command {
         sitekey: String,
         #[arg(long, help = "k18,k31 from the chain's anchor scrape")]
         anchor_keys: Option<String>,
-        #[arg(long, default_value = "chrome-win")]
+        #[arg(long, default_value = "win")]
         profile: String,
         #[arg(long, default_value = "script_7")]
         vm: String,
@@ -194,11 +204,9 @@ fn main() -> anyhow::Result<()> {
     if cli.selftest {
         std::process::exit(selftest());
     }
-    if cli.selftest_vm {
-        std::process::exit(selftest_vm());
-    }
-    if cli.vm_sandbox {
-        std::process::exit(vm_sandbox_cli(&cli));
+    if cli.server {
+        let config = server::config_from_cli(cli.listen.clone(), cli.concurrency, cli.queue, cli.profile.clone());
+        std::process::exit(server::run(config));
     }
     if cli.emit {
         std::process::exit(emit_contract(cli));
@@ -232,6 +240,19 @@ fn main() -> anyhow::Result<()> {
             // 0 = token minted (acceptance is unknowable at mint time); 1 = no token
             std::process::exit(if report.token { 0 } else { 1 });
         }
+        Some(Command::SolveV3 { url, sitekey, action, endpoint, profile, proxy }) => {
+            let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+            let report = rt.block_on(v3::solve(v3::V3Opts {
+                url,
+                sitekey,
+                action,
+                endpoint,
+                profile_id: profile,
+                proxy,
+            }));
+            println!("{}", report.to_json());
+            std::process::exit(if report.ok { 0 } else { 1 });
+        }
         Some(Command::EmitWindow { url, sitekey, anchor_keys, profile, vm, page_context, json_only }) => {
             let code = emit_window(emit_window::Args {
                 url, sitekey, anchor_keys, profile, vm, page_context, json_only,
@@ -240,7 +261,7 @@ fn main() -> anyhow::Result<()> {
         }
         None => {
             // no subcommand and no --selftest → usage
-            eprintln!("usage: window-vm solve … | window-vm emit-window … | window-vm --selftest");
+            eprintln!("usage: window-vm solve … | window-vm solve-v3 … | window-vm --server | window-vm emit-window … | window-vm --selftest");
             std::process::exit(2);
         }
     }
@@ -375,149 +396,6 @@ fn fail_emit(tag: &str, detail: &str, json_only: bool) -> i32 {
     1
 }
 
-// ── §19 — the vm-sandbox faces (--selftest-vm / --vm-sandbox / --emit) ─────────────────
-
-/// §19 --selftest-vm — the OFFLINE vm-sandbox gate: the sb.html recipe runs on the bundled
-/// recap.js with a SYNTHETIC ainput fixture built from the embedded constants (sb.html's qA/
-/// Ue literals mirrored below; the bgdata slot is neutral — the true pre-transform bytes are
-/// unreconstructable offline, and every degradation rides the driver's recorded ladder). The
-/// gate requires the sandbox to END with a produced payload (ran_vm + payload_slots > 0 +
-/// zero host errors); when the synthetic ladder nets nothing a second run executes the
-/// pure-embedded constants path (ainput=None, the sb.html offline behavior) before the gate
-/// verdict. Fully offline — no sockets, no child processes. LAST stdout line = the sandbox
-/// JSON; exit 0 = pass, 1 = controlled failure, 2 = engine-level crash.
-fn selftest_vm() -> i32 {
-    // The synthetic fixture mirrors sb.html's MData literal (sandbox_recipe.js:119-144):
-    // a0[21] → M.qA, a0[23] → M.Ue via genMArray; a0[1][4] is the bgdata slot.
-    let synth = json!({
-        "1": [0.0, 0.0, 0.0, 0.0, ""],
-        "21": [247, 34, 245, 199, 230],
-        "23": [154, 150, 135, 120, 244],
-    });
-    eprintln!("[selftest-vm] run 1: synthetic ainput fixture (live ladder with recorded degradation)");
-    let first = crate::vm_sandbox::run(crate::vm_sandbox::SandboxOpts { ainput: Some(&synth), release_js: None });
-    match first {
-        Ok(out) if out.ok => {
-            selftest_vm_finish(&out);
-            0
-        }
-        first_res => {
-            match &first_res {
-                Ok(o) => {
-                    eprintln!("[selftest-vm] synthetic ladder netted no payload ({} errors) — run 2: the pure embedded constants", o.errors.len());
-                    for n in &o.notes { eprintln!("[selftest-vm] run1 | note: {n}"); }
-                    for e in &o.errors { eprintln!("[selftest-vm] run1 | error: {e}"); }
-                }
-                Err(e) => eprintln!("[selftest-vm] run 1 crashed: {e:#} — run 2: the pure embedded constants"),
-            }
-            eprintln!("[selftest-vm] run 2: ainput=None (all-embedded offline path)");
-            match crate::vm_sandbox::run(crate::vm_sandbox::SandboxOpts::default()) {
-                Ok(out) if out.ok => {
-                    selftest_vm_finish(&out);
-                    0
-                }
-                Ok(out) => {
-                    for n in &out.notes { eprintln!("[selftest-vm] run2 | note: {n}"); }
-                    for e in &out.errors { eprintln!("[selftest-vm] run2 | error: {e}"); }
-                    eprintln!("[selftest-vm] FAIL — no VM payload produced (vm_result_count={}, payload_slots={})", out.vm_result_count, out.payload_slots);
-                    1
-                }
-                Err(e) => {
-                    eprintln!("{{\"ok\":false,\"selftest-vm\":\"fail\",\"error\":\"{e:#}\"}}");
-                    2
-                }
-            }
-        }
-    }
-}
-
-/// The pass verdict + the sandbox JSON as the last stdout line (gate contract).
-fn selftest_vm_finish(out: &crate::vm_sandbox::SandboxOutcome) {
-    eprintln!(
-        "[selftest-vm] release={} m_source={} fx_source={} vm_result_count={} payload_slots={}",
-        out.release, out.m_source, out.fx_source, out.vm_result_count, out.payload_slots
-    );
-    eprintln!("[selftest-vm] internals={}", out.internals);
-    if !out.shim_gaps.is_empty() {
-        eprintln!("[selftest-vm] shim_gaps={}", out.shim_gaps.join(" | "));
-    }
-    for n in &out.notes { eprintln!("[selftest-vm] note: {n}"); }
-    eprintln!(
-        "[selftest-vm] PASS — the sandbox recipe ran the real widget VM and produced {} payload slot(s), {} host error(s)",
-        out.payload_slots, out.errors.len()
-    );
-    if let Ok(line) = serde_json::to_string(out) {
-        println!("{line}");
-    }
-}
-
-/// §19 --vm-sandbox — the live face: --ainput <json file> (the anchor ainput array — a bare
-/// 32-element array or {"ainput": [...]} — both accepted) + optional --release-js <p> (a
-/// live release bundle instead of the bundled Poyoq recap.js). Prints the sandbox JSON
-/// (release identity, internals probe, shim gaps, m_used/vm_result, payload slots) as the
-/// LAST stdout line; diagnostics → stderr only. Exit 0 = sandbox ok, 1 = controlled
-/// failure, 2 = engine-level crash.
-fn vm_sandbox_cli(cli: &Cli) -> i32 {
-    let Some(path) = cli.ainput.as_ref() else {
-        // clap "requires" guards this in practice
-        eprintln!("[vm-sandbox] --vm-sandbox requires --ainput <json>");
-        emit::window_json(&json!({"ok": false, "error": "ainput_required", "runner": "rust"}));
-        return 2;
-    };
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) => {
-            let detail = format!("{}: {e}", path.display());
-            eprintln!("[vm-sandbox] fail: ainput_unreadable — {detail}");
-            emit::window_json(&json!({"ok": false, "error": "ainput_unreadable", "runner": "rust", "detail": detail}));
-            return 1;
-        }
-    };
-    let v: Value = match serde_json::from_str(&text) {
-        Ok(v) => v,
-        Err(e) => {
-            let detail = format!("{}: {e}", path.display());
-            eprintln!("[vm-sandbox] fail: ainput_invalid — {detail}");
-            emit::window_json(&json!({"ok": false, "error": "ainput_invalid", "runner": "rust", "detail": detail}));
-            return 1;
-        }
-    };
-    let a0 = match v.get("ainput") {
-        Some(inner) => inner.clone(),
-        None => v.clone(),
-    };
-    eprintln!(
-        "[vm-sandbox] run: ainput={} releaseJs={}",
-        path.display(),
-        cli.release_js.as_deref().map(|p| p.display().to_string()).unwrap_or_else(|| "(bundled recap.js)".into())
-    );
-    match crate::vm_sandbox::run(crate::vm_sandbox::SandboxOpts {
-        ainput: Some(&a0),
-        release_js: cli.release_js.as_deref(),
-    }) {
-        Ok(out) => {
-            eprintln!(
-                "[vm-sandbox] release={} m_source={} fx_source={} vm_result_count={} payload_slots={} shim_gaps={}",
-                out.release, out.m_source, out.fx_source, out.vm_result_count, out.payload_slots, out.shim_gaps.len()
-            );
-            for n in &out.notes { eprintln!("[vm-sandbox] note: {n}"); }
-            for e in &out.errors { eprintln!("[vm-sandbox] error: {e}"); }
-            if !out.shim_gaps.is_empty() {
-                eprintln!("[vm-sandbox] shim_gaps={}", out.shim_gaps.join(" | "));
-            }
-            if let Ok(line) = serde_json::to_string(&out) {
-                println!("{line}");
-            }
-            if out.ok { 0 } else { 1 }
-        }
-        Err(e) => {
-            eprintln!("[vm-sandbox] crashed: {e:#}");
-            emit::window_json(&json!({"ok": false, "error": "vm_sandbox_crash", "runner": "rust", "detail": format!("{e:#}")}));
-            2
-        }
-    }
-}
-
 /// §19 the solve_service.py --emit contract (its argv is exactly: --emit --url --sitekey
 /// --profile <path> --answers <path> --vm <vm.js> --bc <bc.txt> --json-only
 /// [--anchor-keys k18,k31] [--ainput <json>] [--release-js <p>]). Produces the §14.1
@@ -620,28 +498,6 @@ fn emit_contract(cli: Cli) -> i32 {
         Err(e) => fail!("vm_boot_failed", &e.to_string()),
     };
 
-    // -- the optional live sandbox run (§13/§14): grafts the REAL widget-VM payload
-    //    structure under "sandbox" when the chain passes an ainput; absent → recorded null.
-    let mut sandbox = Value::Null;
-    if let Some(a_path) = cli.ainput.as_deref() {
-        match std::fs::read_to_string(a_path) {
-            Ok(raw) => match serde_json::from_str::<Value>(&raw) {
-                Ok(v) => {
-                    let a0 = v.get("ainput").cloned().unwrap_or(v);
-                    match crate::vm_sandbox::run(crate::vm_sandbox::SandboxOpts {
-                        ainput: Some(&a0),
-                        release_js: cli.release_js.as_deref(),
-                    }) {
-                        Ok(o) => sandbox = serde_json::to_value(&o).unwrap_or(Value::Null),
-                        Err(e) => sandbox = json!({"ok": false, "error": format!("{e:#}")}),
-                    }
-                }
-                Err(e) => sandbox = json!({"ok": false, "error": "ainput_invalid", "detail": e.to_string()}),
-            },
-            Err(e) => sandbox = json!({"ok": false, "error": "ainput_unreadable", "detail": e.to_string()}),
-        }
-    }
-
     // anchor keys parse (same §14.1 caveat as emit-window: the outer encryptor is not
     // landed — both wire slots stay null, honestly recorded)
     let (k18, k31) = match &cli.anchor_keys {
@@ -673,7 +529,6 @@ fn emit_contract(cli: Cli) -> i32 {
         "head_hash": "computed",
         "errors": vm_res.errors.len(),
         "elapsed_ms": t0.elapsed().as_millis() as u64,
-        "sandbox": sandbox,
     });
     out["vm_detail"] = json!({
         "prefix": vm_res.prefix,
@@ -683,14 +538,13 @@ fn emit_contract(cli: Cli) -> i32 {
     });
     if loud {
         eprintln!(
-            "[emit] ok profile={} engine={} vm={} bgdata={} fp_hash={} ch={} sandbox={} in {}ms",
+            "[emit] ok profile={} engine={} vm={} bgdata={} fp_hash={} ch={} in {}ms",
             prof.id,
             prof.engine,
             vm_js_path.display(),
             if vm_res.bgdata.is_some() { "yes" } else { "null" },
             fp_hash,
             ch,
-            if sandbox.is_null() { "null" } else { "run" },
             t0.elapsed().as_millis()
         );
     }
@@ -750,6 +604,12 @@ fn selftest() -> i32 {
         Err(e) => check("template: latin-1 round-trip = 8336 bytes", false, e.to_string()),
     }
 
+    // 1b. v3 reload protobuf template parses and patches f1/f2/f8/f14 offline
+    match v3::selftest() {
+        Ok(detail) => check("v3 template: redacted reload body patches offline", true, detail),
+        Err(e) => check("v3 template: redacted reload body patches offline", false, e.to_string()),
+    }
+
     // 2. hashString known-answer (§14.1's executed cross-validation: node hashOC.js → 574824847)
     let sample = include_str!("hashoc_sample.txt");
     let digest = window::probe::hash_string(sample);
@@ -780,13 +640,13 @@ fn selftest() -> i32 {
         }
     };
     let wroot = folder.join("window");
-    let prof = match window::profile::load(&wroot, "chrome-win") {
+    let prof = match window::profile::load(&wroot, "win") {
         Ok(p) => {
-            check("profile: chrome-win loads and validates", p.engine == "chromium", p.id.clone());
+            check("profile: win loads and validates", p.engine == "chromium", p.id.clone());
             Some(p)
         }
         Err(e) => {
-            check("profile: chrome-win loads and validates", false, e.to_string());
+            check("profile: win loads and validates", false, e.to_string());
             None
         }
     };

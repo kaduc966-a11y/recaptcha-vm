@@ -46,8 +46,8 @@ pub struct ChainOpts {
     pub fresh_session: Option<PathBuf>,
 }
 
-const MAX_NON_ATTEMPTS: u32 = 8; // §9.8 engineering guard — a never-solvable page cannot spin forever
-const MAX_DOS_ROUNDS: u32 = 3;
+const MAX_NON_ATTEMPTS: u32 = 16; // allows low-confidence ASR re-rolls without wasted userverify
+const MAX_DOS_ROUNDS: u32 = 4;
 
 fn pace(lo: f64, hi: f64) {
     let secs = rand::thread_rng().gen_range(lo..hi);
@@ -112,24 +112,13 @@ fn jar_names(t: &crate::transport::Transport) -> Vec<String> {
 
 /// The in-process window emit (§10.4 step 2 — no CLI, the pivot's whole point). A failure
 /// never fails the run: the chain proceeds verbatim with the pinned constants (§13.4/§14.4).
-fn emit_window_once(opts: &ChainOpts, anchor_keys: (Option<i64>, Option<i64>)) -> Option<Value> {
+fn emit_window_once(opts: &ChainOpts, anchor_keys: (Option<i64>, Option<i64>), prof: &profile::Profile) -> Option<Value> {
     if opts.window_off {
         return None;
     }
     let folder = project_root()?;
     let wroot = folder.join("window");
-    let prof = match profile::load_with_fallback(&wroot, &opts.profile_id) {
-        Ok((p, fb)) => {
-            if let Some(from) = fb {
-                eprintln!("[window] profile {from} failed validation — falling back to chrome-win");
-            }
-            p
-        }
-        Err(e) => {
-            eprintln!("[window] profile load failed: {e} — fallback to constants");
-            return None;
-        }
-    };
+    let prof = prof.clone();
     let store = match answers::load(&wroot, prof.answers.as_deref().unwrap_or("answers/fingerprint.json")) {
         Ok(s) => s,
         Err(e) => {
@@ -190,7 +179,7 @@ fn emit_window_once(opts: &ChainOpts, anchor_keys: (Option<i64>, Option<i64>)) -
 // the emit consumed the serialization twice above; keep ONE canonical hash (fix in solve())
 // Resolution: cwd holding window/profiles first, then ANY ancestor of the exe holding
 // window/profiles — no fixed ancestor depth (a packaged repo ships the exe at its root).
-fn project_root() -> Option<&'static Path> {
+pub(crate) fn project_root() -> Option<&'static Path> {
     if let Ok(cwd) = std::env::current_dir() {
         if cwd.join("window").join("profiles").exists() {
             return Some(Box::leak(cwd.into_boxed_path()));
@@ -216,7 +205,33 @@ pub async fn solve(opts: ChainOpts) -> SolveReport {
 
     emit::step(json!({"step":"engine","ok":true,"runner":format!("window-vm {}", env!("CARGO_PKG_VERSION"))}));
 
-    let transport = match crate::transport::Transport::build_with_proxy(opts.proxy.as_deref()) {
+    let prof = match project_root().and_then(|root| {
+        let wroot = root.join("window");
+        match profile::load_with_fallback(&wroot, &opts.profile_id) {
+            Ok((prof, fallback)) => {
+                if let Some(from) = fallback {
+                    eprintln!("[profile] {from} failed validation — falling back to {}", prof.id);
+                }
+                Some(prof)
+            }
+            Err(e) => {
+                eprintln!("[profile] load failed: {e}");
+                None
+            }
+        }
+    }) {
+        Some(prof) => prof,
+        None => {
+            rep.error = Some("profile_failed".into());
+            return rep;
+        }
+    };
+    rep.profile = Some(prof.id.clone());
+    if let Some(dir) = &opts.dump_dir {
+        let _ = std::fs::create_dir_all(dir);
+    }
+
+    let transport = match crate::transport::Transport::build_with_proxy(&prof, opts.proxy.as_deref()) {
         Ok(t) => {
             if let Some(p) = &opts.proxy {
                 eprintln!("[transport] proxy: {p} (whole session rides the proxy)");
@@ -236,7 +251,7 @@ pub async fn solve(opts: ChainOpts) -> SolveReport {
         eprintln!("[warmup] failed (continuing): {e}");
     }
     eprintln!("[warmup] jar now: {:?}", jar_names(&transport));
-    pace_async(1.0, 2.0);
+    pace_async(1.5, 2.5);
     let seed = load_seed(&opts);
     if let Some((cookies, _)) = &seed {
         for (name, val) in cookies {
@@ -303,12 +318,12 @@ pub async fn solve(opts: ChainOpts) -> SolveReport {
                 break;
             }
         };
-        pace_async(0.8, 2.0);
+        pace_async(1.5, 3.0);
 
         // step 2 — the in-process window emit, ONCE, after the first anchor (§10.4 step 2)
         if !window_emitted {
             window_emitted = true;
-            match emit_window_once(&opts, (k18, k31)) {
+            match emit_window_once(&opts, (k18, k31), &prof) {
                 Some(wout) => {
                     // §14.2 consumption table — BOTH-or-NEITHER for the f5/f16 pair
                     let fe = wout.get("fingerprint_encrypted").and_then(|v| v.as_str());
@@ -353,7 +368,7 @@ pub async fn solve(opts: ChainOpts) -> SolveReport {
                 emit::step(json!({"step":"reload","ok":true,"skipped":true}));
                 rep.reload = "skipped";
                 // the seed path still needs the routing fields
-                pace_async(0.8, 2.0);
+                pace_async(1.5, 3.0);
                 if route(
                     &opts, &mut rep, &transport, &parsed, &mut attempts, &mut non_attempts,
                     &mut dos_waits, &mut challenge_acquired_at, &window_ch, &window_oc,
@@ -417,7 +432,7 @@ pub async fn solve(opts: ChainOpts) -> SolveReport {
                 break;
             }
         }
-        pace_async(0.8, 2.0);
+        pace_async(1.5, 3.0);
 
         if route(
             &opts, &mut rep, &transport, &parsed, &mut attempts, &mut non_attempts,
@@ -581,13 +596,14 @@ async fn route(
     };
     emit::step(json!({"step":"transcribe","ok":true,"engine":format!("whisper-{}", opts.model)}));
     if transcript.chars().count() < 2 {
-        eprintln!("[transcribe] empty answer — fresh audio challenge");
+        eprintln!("[transcribe] low-confidence/empty answer — re-rolling a fresh audio challenge");
         *non_attempts += 1;
+        tokio::time::sleep(Duration::from_millis(3000)).await;
         return false;
     }
 
     *attempts += 1; // a solve was performed on an acquired challenge (§9.8)
-    pace_async(1.0, 2.5);
+    pace_async(1.5, 3.0);
     let t_ms = protobuf::clamp_tct_ms(
         challenge_acquired_at.map(|t| t.elapsed().as_secs_f64()).unwrap_or(10.0),
     );
@@ -758,6 +774,7 @@ async fn userverify_and_finish(
                     eprintln!("[userverify] -> {status} TOKEN len={}", t.len());
                     emit::step(json!({"step":"userverify","ok":true,"token_len":t.len()}));
                     rep.token = true;
+                    rep.token_value = Some(t.clone());
                     // Persistence on MINT (opt-in via --dump-dir): the raw token BODY to
                     // token_<unix>.txt + one append line in tokens.log. RC_SOLVE carries
                     // only the boolean, so without this the token survives nowhere on disk.
@@ -839,7 +856,7 @@ async fn userverify_and_finish(
         }
     }
     *non_attempts += 1;
-    pace_async(1.0, 2.5); // between rounds (e2e.py:701)
+    pace_async(3.0, 5.0); // between rounds
     false
 }
 

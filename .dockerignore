@@ -1,0 +1,7 @@
+window-vm/target/
+node_modules/
+.venv/
+.git/
+.github/
+integration-v3-report.json
+*.md

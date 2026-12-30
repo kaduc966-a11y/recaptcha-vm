@@ -7,7 +7,6 @@ use anyhow::Result;
 
 use crate::protobuf::{derive_co, X_BROWSER_VALIDATION, VER};
 use crate::transport::Transport;
-use crate::window::profile::CHAIN_UA;
 
 /// §10.4 step 0 — cookie warm-up: plain GET https://www.google.com/ KEEPING Set-Cookie.
 /// Rationale is the workspace's own (audio_solve.py:545-566): skipping this triggers the
@@ -16,8 +15,13 @@ pub async fn warmup(t: &Transport) -> Result<u64> {
     let resp = t
         .client
         .get("https://www.google.com/")
-        .header("user-agent", CHAIN_UA)
+        .header("sec-ch-ua", t.sec_ch_ua.as_str())
+        .header("sec-ch-ua-mobile", t.sec_ch_ua_mobile.as_str())
+        .header("sec-ch-ua-platform", t.sec_ch_ua_platform.as_str())
+        .header("upgrade-insecure-requests", "1")
+        .header("user-agent", t.user_agent.as_str())
         .header("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        .header("accept-language", t.accept_language.as_str())
         .send()
         .await?;
     let status = resp.status().as_u16();
@@ -33,7 +37,18 @@ pub async fn anchor(t: &Transport, page_url: &str, sitekey: &str) -> Result<(u16
     let url = format!(
         "https://www.google.com/recaptcha/api2/anchor?ar=1&k={sitekey}&co={co}&hl=en&v={VER}&size=normal&cb={cb}"
     );
-    let resp = t.client.get(&url).header("user-agent", CHAIN_UA).send().await?;
+    let resp = t
+        .client
+        .get(&url)
+        .header("sec-ch-ua", t.sec_ch_ua.as_str())
+        .header("sec-ch-ua-mobile", t.sec_ch_ua_mobile.as_str())
+        .header("sec-ch-ua-platform", t.sec_ch_ua_platform.as_str())
+        .header("upgrade-insecure-requests", "1")
+        .header("user-agent", t.user_agent.as_str())
+        .header("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        .header("accept-language", t.accept_language.as_str())
+        .send()
+        .await?;
     let status = resp.status().as_u16();
     let text = resp.text().await?;
     Ok((status, text))
@@ -55,11 +70,15 @@ pub async fn reload(
     let resp = t
         .client
         .post(format!("https://www.google.com/recaptcha/api2/reload?k={sitekey}"))
+        .header("sec-ch-ua", t.sec_ch_ua.as_str())
+        .header("sec-ch-ua-mobile", t.sec_ch_ua_mobile.as_str())
+        .header("sec-ch-ua-platform", t.sec_ch_ua_platform.as_str())
         .header("accept", "*/*")
         .header("content-type", "application/x-protobuffer")
         .header("origin", "https://www.google.com")
         .header("referer", referer)
-        .header("user-agent", CHAIN_UA)
+        .header("user-agent", t.user_agent.as_str())
+        .header("accept-language", t.accept_language.as_str())
         .header("x-browser-validation", X_BROWSER_VALIDATION)
         .body(body)
         .send()
@@ -76,12 +95,16 @@ pub async fn payload(t: &Transport, sitekey: &str, p: &str) -> Result<(u16, Stri
     let resp = t
         .client
         .get(&url)
+        .header("sec-ch-ua", t.sec_ch_ua.as_str())
+        .header("sec-ch-ua-mobile", t.sec_ch_ua_mobile.as_str())
+        .header("sec-ch-ua-platform", t.sec_ch_ua_platform.as_str())
         .header(
             "accept",
             "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
         )
         .header("referer", format!("https://www.google.com/recaptcha/api2/bframe?hl=en&v={VER}&k={sitekey}"))
-        .header("user-agent", CHAIN_UA)
+        .header("user-agent", t.user_agent.as_str())
+        .header("accept-language", t.accept_language.as_str())
         .send()
         .await?;
     let status = resp.status().as_u16();
@@ -125,11 +148,15 @@ pub async fn userverify(
     let resp = t
         .client
         .post(format!("https://www.google.com/recaptcha/api2/userverify?k={sitekey}"))
+        .header("sec-ch-ua", t.sec_ch_ua.as_str())
+        .header("sec-ch-ua-mobile", t.sec_ch_ua_mobile.as_str())
+        .header("sec-ch-ua-platform", t.sec_ch_ua_platform.as_str())
         .header("accept", "*/*")
         .header("content-type", "application/x-www-form-urlencoded;charset=UTF-8")
         .header("origin", "https://www.google.com")
         .header("referer", referer)
-        .header("user-agent", CHAIN_UA)
+        .header("user-agent", t.user_agent.as_str())
+        .header("accept-language", t.accept_language.as_str())
         .header("x-browser-validation", X_BROWSER_VALIDATION)
         .body(body)
         .send()
@@ -160,7 +187,8 @@ pub async fn check_captcha(
             .header("referer", format!("https://link4m.com/go/{alias}"))
             .header("content-type", "application/x-www-form-urlencoded; charset=UTF-8")
             .header("x-requested-with", "XMLHttpRequest")
-            .header("user-agent", CHAIN_UA)
+            .header("user-agent", t.user_agent.as_str())
+            .header("accept-language", t.accept_language.as_str())
             .body(form.clone())
             .send()
             .await?;

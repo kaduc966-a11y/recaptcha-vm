@@ -1,9 +1,12 @@
 # tr亃n:
 /window-vm/target/
 /target/
-# python
+# python / node
 __pycache__/
 *.pyc
+.venv/
+node_modules/
+integration-report.json
 # runtime dumps (token/log/mp3) — tuyệt đối KHÔNG commit material capture (rule 2)
 /dumps/
 *.mp3
@@ -19,5 +22,7 @@ window.json
 Thumbs.db
 Desktop.ini
 
-# whisper bundles are >100MB (GitHub file limit) — keep local copies out of the repo
+# ASR bundles are >100MB (GitHub file limit) — keep local copies out of the repo
 models/faster-whisper-*/
+models/sherpa-onnx-*/
+models/*.tar.bz2

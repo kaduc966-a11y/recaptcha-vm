@@ -1,0 +1,782 @@
+{
+  "solver": "http://127.0.0.1:8080",
+  "version": "v3",
+  "minScore": 0.8,
+  "startedAt": "2026-12-30T06:00:39.039Z",
+  "variants": {
+    "standard": {
+      "endpoint": "api2",
+      "target": "https://recaptcha-demo.appspot.com/recaptcha-v3-request-scores.php",
+      "action": "examples/v3scores",
+      "verifyUrl": "https://recaptcha-demo.appspot.com/recaptcha-v3-verify.php",
+      "profiles": {
+        "mac": {
+          "passed": 10,
+          "highScore": 10,
+          "runs": [
+            {
+              "run": 1,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2233,
+              "elapsedMs": 357,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 2,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2276,
+              "elapsedMs": 499,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 3,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2233,
+              "elapsedMs": 490,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 4,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2254,
+              "elapsedMs": 433,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 5,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2233,
+              "elapsedMs": 399,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 6,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2254,
+              "elapsedMs": 537,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 7,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2233,
+              "elapsedMs": 499,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 8,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2254,
+              "elapsedMs": 446,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 9,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2212,
+              "elapsedMs": 450,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 10,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2233,
+              "elapsedMs": 396,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            }
+          ]
+        },
+        "win": {
+          "passed": 10,
+          "highScore": 10,
+          "runs": [
+            {
+              "run": 1,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2254,
+              "elapsedMs": 439,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 2,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2297,
+              "elapsedMs": 470,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 3,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2276,
+              "elapsedMs": 425,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 4,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2233,
+              "elapsedMs": 406,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 5,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2254,
+              "elapsedMs": 400,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 6,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2254,
+              "elapsedMs": 429,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 7,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2254,
+              "elapsedMs": 412,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 8,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2254,
+              "elapsedMs": 575,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 9,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2254,
+              "elapsedMs": 425,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 10,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2254,
+              "elapsedMs": 510,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            }
+          ]
+        },
+        "linux": {
+          "passed": 10,
+          "highScore": 10,
+          "runs": [
+            {
+              "run": 1,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2233,
+              "elapsedMs": 361,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 2,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2233,
+              "elapsedMs": 385,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 3,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2276,
+              "elapsedMs": 464,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 4,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2276,
+              "elapsedMs": 426,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 5,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2297,
+              "elapsedMs": 483,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 6,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2254,
+              "elapsedMs": 449,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 7,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2318,
+              "elapsedMs": 465,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 8,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2276,
+              "elapsedMs": 445,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 9,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2254,
+              "elapsedMs": 464,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            },
+            {
+              "run": 10,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2254,
+              "elapsedMs": 403,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true score=0.9 action=\"examples/v3scores\" quota-notice=demo-only"
+            }
+          ]
+        }
+      }
+    },
+    "enterprise": {
+      "endpoint": "enterprise",
+      "target": "https://2captcha.com/demo/recaptcha-v3-enterprise",
+      "action": "demo_action",
+      "verifyUrl": "https://2captcha.com/api/v1/captcha-demo/recaptcha-enterprise/verify",
+      "profiles": {
+        "mac": {
+          "passed": 10,
+          "highScore": 1,
+          "runs": [
+            {
+              "run": 1,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2212,
+              "elapsedMs": 548,
+              "score": 0.7,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.7"
+            },
+            {
+              "run": 2,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2254,
+              "elapsedMs": 446,
+              "score": 0.1,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.1"
+            },
+            {
+              "run": 3,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2212,
+              "elapsedMs": 434,
+              "score": 0.7,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.7"
+            },
+            {
+              "run": 4,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2212,
+              "elapsedMs": 441,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.9"
+            },
+            {
+              "run": 5,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2254,
+              "elapsedMs": 473,
+              "score": 0.3,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.3"
+            },
+            {
+              "run": 6,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2212,
+              "elapsedMs": 398,
+              "score": 0.7,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.7"
+            },
+            {
+              "run": 7,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2212,
+              "elapsedMs": 411,
+              "score": 0.7,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.7"
+            },
+            {
+              "run": 8,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2233,
+              "elapsedMs": 482,
+              "score": 0.3,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.3"
+            },
+            {
+              "run": 9,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2233,
+              "elapsedMs": 475,
+              "score": 0.3,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.3"
+            },
+            {
+              "run": 10,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2212,
+              "elapsedMs": 402,
+              "score": 0.3,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.3"
+            }
+          ]
+        },
+        "win": {
+          "passed": 10,
+          "highScore": 3,
+          "runs": [
+            {
+              "run": 1,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2254,
+              "elapsedMs": 479,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.9"
+            },
+            {
+              "run": 2,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2169,
+              "elapsedMs": 380,
+              "score": 0.3,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.3"
+            },
+            {
+              "run": 3,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2254,
+              "elapsedMs": 415,
+              "score": 0.1,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.1"
+            },
+            {
+              "run": 4,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2276,
+              "elapsedMs": 518,
+              "score": 0.1,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.1"
+            },
+            {
+              "run": 5,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2276,
+              "elapsedMs": 454,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.9"
+            },
+            {
+              "run": 6,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2212,
+              "elapsedMs": 368,
+              "score": 0.1,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.1"
+            },
+            {
+              "run": 7,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2276,
+              "elapsedMs": 407,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.9"
+            },
+            {
+              "run": 8,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2233,
+              "elapsedMs": 439,
+              "score": 0.1,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.1"
+            },
+            {
+              "run": 9,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2212,
+              "elapsedMs": 468,
+              "score": 0.1,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.1"
+            },
+            {
+              "run": 10,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2340,
+              "elapsedMs": 508,
+              "score": 0.1,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.1"
+            }
+          ]
+        },
+        "linux": {
+          "passed": 10,
+          "highScore": 1,
+          "runs": [
+            {
+              "run": 1,
+              "solve": true,
+              "redeem": true,
+              "highScore": true,
+              "tokenLen": 2212,
+              "elapsedMs": 443,
+              "score": 0.9,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.9"
+            },
+            {
+              "run": 2,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2212,
+              "elapsedMs": 378,
+              "score": 0.7,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.7"
+            },
+            {
+              "run": 3,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2190,
+              "elapsedMs": 407,
+              "score": 0.3,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.3"
+            },
+            {
+              "run": 4,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2212,
+              "elapsedMs": 397,
+              "score": 0.7,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.7"
+            },
+            {
+              "run": 5,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2254,
+              "elapsedMs": 472,
+              "score": 0.3,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.3"
+            },
+            {
+              "run": 6,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2212,
+              "elapsedMs": 500,
+              "score": 0.7,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.7"
+            },
+            {
+              "run": 7,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2212,
+              "elapsedMs": 443,
+              "score": 0.7,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.7"
+            },
+            {
+              "run": 8,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2190,
+              "elapsedMs": 369,
+              "score": 0.3,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.3"
+            },
+            {
+              "run": 9,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2212,
+              "elapsedMs": 392,
+              "score": 0.1,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.1"
+            },
+            {
+              "run": 10,
+              "solve": true,
+              "redeem": true,
+              "highScore": false,
+              "tokenLen": 2233,
+              "elapsedMs": 355,
+              "score": 0.3,
+              "error": null,
+              "renderVersion": "tbQJ9eKDPgXn3mt5uira3Ok9",
+              "detail": "success=true valid=true hostname=2captcha.com riskScore=0.3"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "finishedAt": "2026-12-30T06:01:50.053Z",
+  "ok": true
+}

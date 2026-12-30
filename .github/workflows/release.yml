@@ -1,0 +1,111 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            asset: Linux-x86_64
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            asset: Linux-aarch64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            asset: Darwin-arm64
+          - os: macos-26-intel
+            target: x86_64-apple-darwin
+            asset: Darwin-x86_64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: Windows-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            window-vm/target
+          key: ${{ runner.os }}-${{ runner.arch }}-recaptcha-v8-release-${{ matrix.target }}-${{ hashFiles('window-vm/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-recaptcha-v8-release-
+
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y nasm cmake clang libclang-dev
+
+      - name: Install NASM (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@v1
+
+      - name: Build
+        working-directory: window-vm
+        run: cargo build --release --locked --bin window-vm --target ${{ matrix.target }}
+
+      - name: Package
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p dist/recaptcha-v8/window dist/recaptcha-v8/models dist/recaptcha-v8/scripts
+          cp "window-vm/target/${{ matrix.target }}/release/window-vm" dist/recaptcha-v8/
+          cp -r window/profiles dist/recaptcha-v8/window/
+          cp -r window/answers dist/recaptcha-v8/window/
+          cp -r window/assets dist/recaptcha-v8/window/
+          cp window/vm_runner.js window/probe_surface.js window/timing.js dist/recaptcha-v8/window/
+          cp solve_service.py package.json bun.lock dist/recaptcha-v8/
+          cp scripts/*.mjs dist/recaptcha-v8/scripts/
+          cp models/yolo_cls_best.pt dist/recaptcha-v8/models/ 2>/dev/null || true
+          tar -C dist -czf "recaptcha-v8-${{ matrix.asset }}.tar.gz" recaptcha-v8
+
+      - name: Package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/recaptcha-v8/window, dist/recaptcha-v8/models, dist/recaptcha-v8/scripts | Out-Null
+          Copy-Item "window-vm/target/${{ matrix.target }}/release/window-vm.exe" dist/recaptcha-v8/
+          Copy-Item -Recurse window/profiles dist/recaptcha-v8/window/profiles
+          Copy-Item -Recurse window/answers dist/recaptcha-v8/window/answers
+          Copy-Item -Recurse window/assets dist/recaptcha-v8/window/assets
+          Copy-Item window/vm_runner.js, window/probe_surface.js, window/timing.js dist/recaptcha-v8/window/
+          Copy-Item solve_service.py, package.json, bun.lock dist/recaptcha-v8/
+          Copy-Item scripts/*.mjs dist/recaptcha-v8/scripts/
+          Copy-Item models/yolo_cls_best.pt dist/recaptcha-v8/models/ -ErrorAction SilentlyContinue
+          Compress-Archive -Path dist/recaptcha-v8 -DestinationPath "recaptcha-v8-${{ matrix.asset }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: recaptcha-v8-${{ matrix.asset }}.*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

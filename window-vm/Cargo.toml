@@ -2,7 +2,7 @@
 name = "window-vm"
 version = "0.1.0"
 edition = "2021"
-description = "rc_jsdom's full-Rust engine: fake window + captured BotGuard VM (boa) + the complete Google API chain over wreq/BoringSSL (DESIGN.md §9-§10)"
+description = "Lightweight reCAPTCHA v2 solver: captured BotGuard VM in V8 + the Google API chain over wreq/BoringSSL"
 
 [dependencies]
 # TLS: the published wreq path — its backend is BoringSSL (btls/btls-sys), the same machinery
@@ -10,9 +10,9 @@ description = "rc_jsdom's full-Rust engine: fake window + captured BotGuard VM (
 # our impersonation target is chrome120, which the published profile carries.
 wreq = { version = "=0.16.1", features = ["cookies", "gzip", "brotli", "deflate", "zstd"] }
 wreq-util = { version = "0.2.0", features = ["emulation-serde", "emulation-compression"] }
-# the JS engine: real execution of the captured vm.js + bc.txt (deviation 1 — cfsolve embeds no
-# engine; its src/js.rs + src/vm.rs FACADE SPLIT is what we mirror).
-boa_engine = "0.20"
+# the JS engine: real execution of the captured vm.js + bc.txt in V8 (same v8 crate family as
+# cfsolve-v8; no browser process, one isolate per solve).
+v8 = "152.2.0"
 serde = { version = "1.0", features = ["derive"] }
 # preserve_order: the fingerprint/oc serializations must match the JS JSON.stringify byte order.
 serde_json = { version = "1.0", features = ["preserve_order"] }
@@ -28,15 +28,8 @@ chrono = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 
 [profile.release]
-# BoringSSL + boa link size: keep the binary lean.
-strip = "debuginfo"
-
-# Vendored fix for boa_gc 0.20.0 (upstream bug, patch in vendor/boa_gc/src/lib.rs): the
-# weak-mark phase of Collector::mark_heap re-traces every popped node WITHOUT a mark
-# check, so trace/enqueue counts grow with the number of PATHS through the reachable
-# graph (exponential in DAG depth, unbounded on cycles). Any weak-enabled heap with a
-# non-trivial reachable graph (the widget bundle creates WeakMaps) exploded the Tracer
-# VecDeque into 1→2→4→8→16 GB realloc requests and killed the process (0xC0000409).
-# The vendored copy adds the same is_marked guard the preliminary phase already had.
-[patch.crates-io]
-boa_gc = { path = "vendor/boa_gc" }
+# Lean V8 + BoringSSL binary (cross-platform).
+strip = "symbols"
+lto = "thin"
+codegen-units = 1
+panic = "abort"

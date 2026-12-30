@@ -1,59 +1,70 @@
-//! §10.1 the transport — the cfsolve `BrowserClient` analogue over wreq (BoringSSL-backed):
-//! ONE client per solve, shared by every chain request to preserve cookies and transport
-//! settings (cfsolve src/http/client.rs:23-31 discipline). Built from the published
-//! `wreq-util` `Emulation::Chrome120` — the profile every genuine rresp replay in this
-//! workspace ran under and the one rule 7 mandates (§9.1 deviation 2: NO vendor patch; we
-//! send no Chrome-154-specific hello). §0 historically shipped NO proxy plumbing; an
-//! OPT-IN `--proxy <url>` face was added later at user request — the DEFAULT remains the
-//! direct client, the env is never read for proxies, and a proxy failure surfaces as a
-//! controlled step failure (never a silent retry through the direct client).
+//! One wreq/BoringSSL client per solve, driven by the selected browser profile.
 //!
-//! Header ORDER: curl_cffi's lesson (net_bridge_server.py) and cfsolve's header_order.rs
-//! converge on the same fact — insertion order of the per-request header map decides the
-//! wire order. Each builder in requests.rs pushes headers in Chrome order.
+//! The wreq emulation supplies the TLS/HTTP2 fingerprint (Chrome149 for the cfsolve
+//! profiles, Chrome120 for the legacy profile). Its built-in header defaults are cleared so
+//! every request carries the selected profile's exact UA / UA-CH / locale instead of a
+//! mismatched preset.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context as _, Result};
-use wreq::Client;
+use anyhow::{bail, Context as _, Result};
 use wreq::cookie::Jar;
-use wreq_util::Emulation;
+use wreq::Client;
+use wreq::IntoEmulation;
 
-use crate::window::profile::CHAIN_UA;
+use crate::window::profile::Profile;
 
 pub struct Transport {
     pub client: Client,
     pub jar: Arc<Jar>,
+    pub user_agent: String,
+    pub sec_ch_ua: String,
+    pub sec_ch_ua_mobile: String,
+    pub sec_ch_ua_platform: String,
+    pub accept_language: String,
+}
+
+fn emulation_for(name: &str) -> Result<wreq_util::Profile> {
+    match name.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "chrome149" | "chrome_149" => Ok(wreq_util::Profile::Chrome149),
+        "chrome148" | "chrome_148" => Ok(wreq_util::Profile::Chrome148),
+        "chrome147" | "chrome_147" => Ok(wreq_util::Profile::Chrome147),
+        "chrome146" | "chrome_146" => Ok(wreq_util::Profile::Chrome146),
+        "chrome145" | "chrome_145" => Ok(wreq_util::Profile::Chrome145),
+        "chrome144" | "chrome_144" => Ok(wreq_util::Profile::Chrome144),
+        "chrome131" | "chrome_131" => Ok(wreq_util::Profile::Chrome131),
+        "chrome120" | "chrome_120" => Ok(wreq_util::Profile::Chrome120),
+        other => bail!("profile transport.impersonate unsupported: {other}"),
+    }
 }
 
 impl Transport {
-    pub fn build() -> Result<Self> {
-        Self::build_with_proxy(None)
-    }
-
-    /// `proxy: Some("http://host:port") | "socks5://…"` routes EVERY chain request through
-    /// it (one shared client — cookies and the emulated TLS hello are preserved; wreq
-    /// honors Proxy::all for http/https). None = the §0 direct client.
-    pub fn build_with_proxy(proxy: Option<&str>) -> Result<Self> {
+    pub fn build_with_proxy(profile: &Profile, proxy: Option<&str>) -> Result<Self> {
         let jar = Arc::new(Jar::default());
-        let mut b = Client::builder()
-            .emulation(Emulation::Chrome120)
-            .cookie_provider(jar.clone())
-            .timeout(Duration::from_secs(30))
-            // §10.1: certificates stay VERIFIED — wreq 0.16.1 has no accept-invalid-certs
-            // toggle; its default is verification, which is what the design mandates.
-            ;
-        if let Some(p) = proxy {
-            let wreq_proxy = wreq::Proxy::all(p).with_context(|| format!("proxy spec invalid: {p}"))?;
-            b = b.proxy(wreq_proxy);
-        }
-        let client = b.build().context("wreq Client build (BoringSSL backend)")?;
-        Ok(Transport { client, jar })
-    }
+        let mut emulation = emulation_for(&profile.transport.impersonate)?.into_emulation();
+        // We supply the profile's headers per request; never let a preset override them.
+        emulation.headers.clear();
+        emulation.orig_headers = wreq::header::OrigHeaderMap::new();
 
-    /// Shared header set of every chain request (rule 7 — the single wire UA).
-    pub fn base_headers() -> Vec<(&'static str, String)> {
-        vec![("user-agent", CHAIN_UA.to_string())]
+        let mut builder = Client::builder()
+            .emulation(emulation)
+            .cookie_provider(jar.clone())
+            .timeout(Duration::from_secs(30));
+        if let Some(proxy) = proxy {
+            let parsed = wreq::Proxy::all(proxy)
+                .with_context(|| format!("proxy spec invalid: {proxy}"))?;
+            builder = builder.proxy(parsed);
+        }
+        let client = builder.build().context("wreq Client build (BoringSSL backend)")?;
+        Ok(Transport {
+            client,
+            jar,
+            user_agent: profile.transport.user_agent.clone(),
+            sec_ch_ua: profile.transport.sec_ch_ua.clone(),
+            sec_ch_ua_mobile: profile.transport.sec_ch_ua_mobile.clone(),
+            sec_ch_ua_platform: profile.transport.sec_ch_ua_platform.clone(),
+            accept_language: profile.transport.accept_language.clone(),
+        })
     }
 }

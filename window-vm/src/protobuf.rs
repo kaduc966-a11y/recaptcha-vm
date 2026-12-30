@@ -26,7 +26,7 @@ pub const DEMO_SITEKEY: &str = "6Le-wvkSAAAAAPBMRTvw0Q4Muexq9bi0DJwx_mJ-"; // th
 /// reject the non-UTF-8 file); the latin-1 domain is byte-per-char, so the byte identity IS
 /// the UTF-8→latin-1 restoration of e2e.py:86-89 — the Python side validated the
 /// codepoints-≤-U+00FF invariant at seed time.
-pub const RELOAD_BODY_TEMPLATE_BYTES: &[u8] = include_bytes!("reload_template.txt");
+pub const RELOAD_BODY_TEMPLATE_BYTES: &[u8] = include_bytes!("reload_template.bin");
 
 /// The latin-1 restoration as bytes: the file already IS the byte-exact restored body; the
 /// function documents the transform and keeps the §10.3 call shape (a `String` variant is
@@ -173,7 +173,7 @@ pub fn parse_rresp(text: &str) -> Value {
     };
     let at = |i: usize| arr.get(i).cloned().unwrap_or(Value::Null);
     let c = at(1).as_str().map(|s| s.to_string());
-    let mut p = at(9).as_str().filter(|s| s.starts_with("06AF")).map(|s| s.to_string());
+    let mut p = at(9).as_str().filter(|s| s.starts_with("06A")).map(|s| s.to_string());
     if p.is_none() {
         let re = regex_lite_06af(text);
         p = re;
@@ -222,18 +222,18 @@ pub fn parse_rresp(text: &str) -> Value {
     })
 }
 
-/// the `06AFcWeA…{80,}` regex fallback (e2e.py's search) — a bounded literal scan instead of
-/// a regex crate: find "06AF", take the run of token characters that follows (≥ 80).
+/// the `06A…{80,}` regex fallback (e2e.py's search) — a bounded literal scan instead of
+/// a regex crate: find "06A", take the run of token characters that follows (≥ 80).
 fn regex_lite_06af(text: &str) -> Option<String> {
     const TOKEN_CHARS: fn(char) -> bool = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     let mut from = 0usize;
-    while let Some(i) = text[from..].find("06AF") {
+    while let Some(i) = text[from..].find("06A") {
         let start = from + i;
         let run: String = text[start..].chars().take_while(|c| TOKEN_CHARS(*c)).collect();
         if run.len() >= 80 {
             return Some(run);
         }
-        from = start + 4;
+        from = start + 3;
     }
     None
 }
@@ -268,10 +268,12 @@ pub fn parse_uvresp(text: &str) -> Value {
 /// image → {"response": [<int indices>], "s","e"} — base64'd, the canonical ARRAY shape of
 /// recaptcha-main/README.md:1545/:1587 (bug 2 dead by construction).
 pub fn encode_userverify_response(answer: &Value) -> String {
+    // Audio carries the transcript alone; image carries the canonical index array with
+    // the captured "s"/"e" dummies (solve_service.encode_userverify_response).
     let inner = if answer.is_array() {
         json!({"response": answer, "s": S_INNER, "e": E_INNER})
     } else {
-        json!({"response": answer.as_str().unwrap_or_default(), "s": S_INNER, "e": E_INNER})
+        json!({"response": answer.as_str().unwrap_or_default()})
     };
     base64::engine::general_purpose::STANDARD.encode(serde_json::to_string(&inner).unwrap_or_default().as_bytes())
 }

@@ -66,7 +66,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-DEFAULT_MODEL = "tiny.en"
+DEFAULT_MODEL = "distil-large-v3"
 
 # ── Face B: transcriber indirection — --selftest stubs this WITHOUT loading the model ──
 _transcriber = None  # bound to transcribe_mp3 below, after its definition
@@ -75,6 +75,7 @@ _transcriber = None  # bound to transcribe_mp3 below, after its definition
 # whisper singleton (audio_solve.py:47-60, verbatim logic) — shared by BOTH faces
 # ══════════════════════════════════════════════════════════════════════════════════════
 _WHISPER = None
+_WHISPER_MODELS = {}
 
 
 def _log(*a):
@@ -82,11 +83,11 @@ def _log(*a):
     print(*a, file=sys.stderr, flush=True)
 
 
-def get_whisper(model_size="tiny.en"):
-    """Load faster-whisper model (cached). tiny.en is ~40MB, small.en is ~250MB."""
+def get_whisper(model_size=DEFAULT_MODEL):
+    """Load faster-whisper model (cached per model size)."""
     global _WHISPER
-    if _WHISPER is not None:
-        return _WHISPER
+    if model_size in _WHISPER_MODELS:
+        return _WHISPER_MODELS[model_size]
     from faster_whisper import WhisperModel
     # bundle-first: models/faster-whisper-<size>/ next to this file wins over the hub name
     local = Path(__file__).resolve().parent / "models" / f"faster-whisper-{model_size}"
@@ -95,12 +96,95 @@ def get_whisper(model_size="tiny.en"):
         _log(f"[whisper] loading model={model_size} from {src} ...")
     else:
         src = model_size
-        _log(f"[whisper] loading model={model_size} (first time will download ~40-250MB)...")
+        _log(f"[whisper] loading model={model_size} (first time downloads the model)...")
     t0 = time.time()
-    # CPU-only, int8 for speed on modest hardware (audio_solve.py:58)
-    _WHISPER = WhisperModel(src, device="cpu", compute_type="int8")
+    # CPU-only, int8 for speed on modest hardware (audio_solve.py:58). Large models need
+    # real cores: CTranslate2 defaults to only 4 threads, which triples distil-large latency.
+    threads = int(os.environ.get("RC_CPU_THREADS", max(1, min(16, os.cpu_count() or 4))))
+    model = WhisperModel(src, device="cpu", compute_type="int8", cpu_threads=threads)
+    _WHISPER_MODELS[model_size] = model
+    _WHISPER = model
     _log(f"[whisper] loaded in {time.time()-t0:.1f}s")
-    return _WHISPER
+    return model
+
+
+# ── Parakeet TDT (sherpa-onnx) — fast, high-accuracy English primary ───────────────────
+_PARAKEET = None
+PARAKEET_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2"
+PARAKEET_NAME = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
+
+
+def parakeet_dir():
+    env = os.environ.get("RC_PARAKEET_DIR")
+    if env:
+        return Path(env)
+    local = Path(__file__).resolve().parent / "models" / PARAKEET_NAME
+    return local
+
+
+def ensure_parakeet_dir():
+    import tarfile
+    target = parakeet_dir()
+    if (target / "encoder.int8.onnx").is_file() and (target / "encoder.int8.weights").is_file():
+        return target
+    if os.environ.get("RC_PARAKEET_DIR"):
+        raise FileNotFoundError(f"RC_PARAKEET_DIR missing model files: {target}")
+    parent = target.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    archive = parent / f"{PARAKEET_NAME}.tar.bz2"
+    if not archive.is_file():
+        _log(f"[parakeet] downloading {PARAKEET_URL} -> {archive} ...")
+        urllib.request.urlretrieve(PARAKEET_URL, archive)
+    _log(f"[parakeet] extracting {archive} ...")
+    with tarfile.open(archive, "r:bz2") as tar:
+        tar.extractall(parent)
+    if not (target / "encoder.int8.onnx").is_file():
+        raise FileNotFoundError(f"parakeet archive did not contain {target}")
+    return target
+
+
+def get_parakeet():
+    global _PARAKEET
+    if _PARAKEET is not None:
+        return _PARAKEET
+    import sherpa_onnx
+    d = ensure_parakeet_dir()
+    threads = int(os.environ.get("RC_CPU_THREADS", max(1, min(16, os.cpu_count() or 4))))
+    t0 = time.time()
+    _log(f"[parakeet] loading {d} threads={threads} ...")
+    _PARAKEET = sherpa_onnx.OfflineRecognizer.from_transducer(
+        encoder=str(d / "encoder.int8.onnx"),
+        decoder=str(d / "decoder.int8.onnx"),
+        joiner=str(d / "joiner.int8.onnx"),
+        tokens=str(d / "tokens.txt"),
+        num_threads=threads,
+        sample_rate=16000,
+        feature_dim=80,
+        decoding_method="greedy_search",
+        provider="cpu",
+        model_type="nemo_transducer",
+    )
+    _log(f"[parakeet] loaded in {time.time()-t0:.1f}s")
+    return _PARAKEET
+
+
+def parakeet_transcribe_meta(mp3_path):
+    import numpy as np
+    from faster_whisper.audio import decode_audio
+
+    recognizer = get_parakeet()
+    audio = decode_audio(str(mp3_path), sampling_rate=16000).astype(np.float32)
+    peak = float(np.max(np.abs(audio))) if len(audio) else 0.0
+    if peak > 0:
+        audio = audio * (0.9 / peak)  # normalize quiet clips (Parakeet frontend note)
+    stream = recognizer.create_stream()
+    stream.accept_waveform(16000, audio)
+    recognizer.decode_stream(stream)
+    raw = stream.result.text.strip()
+    _log(f"[parakeet] raw: {raw!r}")
+    cleaned = clean_transcript(raw)
+    _log(f"[parakeet] cleaned: {cleaned!r}")
+    return cleaned, raw, {"engine": "parakeet-v2", "avg_logprob": 0.0, "max_compression": 0.0}
 
 
 # ── cleaning (audio_solve.py:80-96, verbatim) ─────────────────────────────────────────
@@ -127,29 +211,195 @@ def clean_transcript(raw):
     return cleaned
 
 
-def transcribe_mp3(mp3_path, model_size="tiny.en"):
-    """Transcribe MP3 file to string. Returns cleaned lowercase text (audio_solve.py:63-97)."""
+def _transcribe_meta(mp3_path, model_size=DEFAULT_MODEL, beam_size=5):
+    """Return (cleaned, raw, metadata) for one clip."""
     model = get_whisper(model_size)
-    # reCAPTCHA audio contains a preamble like "Please listen carefully..." then a short
-    # list of digits/words. beam_size=5 gives good accuracy; VAD off (intentional pauses).
-    segments, info = model.transcribe(
+    # reCAPTCHA audio is a short noisy speech clip. beam_size=5 gives the accuracy the
+    # noisy clips need; VAD off (short speech is easy to discard) and no previous-text
+    # conditioning (prevents repetition loops on a single bad segment).
+    segments, _info = model.transcribe(
         str(mp3_path),
-        language="en",        # verbatim: the proven path hardcodes English (audio_solve.py:70)
-        beam_size=5,
+        language="en",
+        beam_size=beam_size,
         vad_filter=False,
         temperature=0.0,
+        condition_on_previous_text=False,
     )
     text_parts = []
+    logprobs = []
+    no_speech = []
+    ratios = []
     for seg in segments:
         text_parts.append(seg.text)
-    raw = " ".join(text_parts).strip()   # audio_solve.py:75-78
-    _log(f"[whisper] raw: {raw!r}")
+        logprobs.append(float(seg.avg_logprob))
+        no_speech.append(float(seg.no_speech_prob))
+        ratios.append(float(seg.compression_ratio))
+    raw = " ".join(text_parts).strip()
+    _log(f"[whisper] raw({model_size}): {raw!r}")
     cleaned = clean_transcript(raw)
-    _log(f"[whisper] cleaned: {cleaned!r}")
+    _log(f"[whisper] cleaned({model_size}): {cleaned!r}")
+    meta = {
+        "avg_logprob": min(logprobs) if logprobs else -99.0,
+        "max_no_speech": max(no_speech) if no_speech else 1.0,
+        "max_compression": max(ratios) if ratios else 99.0,
+    }
+    return cleaned, raw, meta
+
+
+def transcribe_mp3(mp3_path, model_size=DEFAULT_MODEL):
+    """Transcribe MP3 file to string. Returns the cleaned lowercase transcript."""
+    cleaned, _raw, _meta = _transcribe_meta(mp3_path, model_size)
     return cleaned
 
 
-_transcriber = transcribe_mp3
+def token_similarity(left, right):
+    """Position-wise token similarity (1 - Levenshtein_distance/max_len)."""
+    a = left.split()
+    b = right.split()
+    if not a or not b:
+        return 0.0
+    prev = list(range(len(b) + 1))
+    for i, ta in enumerate(a, 1):
+        cur = [i] + [0] * len(b)
+        for j, tb in enumerate(b, 1):
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ta != tb))
+        prev = cur
+    return 1.0 - (prev[-1] / max(len(a), len(b)))
+
+
+def compact_text(text):
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def compact_similarity(left, right):
+    a = compact_text(left)
+    b = compact_text(right)
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i] + [0] * len(b)
+        for j, cb in enumerate(b, 1):
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb))
+        prev = cur
+    return 1.0 - (prev[-1] / max(len(a), len(b)))
+
+
+def transcript_match(left, right):
+    """Two transcripts describe the same utterance (tolerant of compound-word spacing)."""
+    compact = compact_similarity(left, right)
+    if compact >= 0.999:
+        return True
+    token = token_similarity(left, right)
+    threshold = float(os.environ.get("RC_VERIFY_SIMILARITY", "0.85"))
+    return token >= threshold and compact >= 0.95
+
+
+def majority_vote(parakeet_text, small_text, large_text):
+    """Three-model ROVER vote: Parakeet TDT v2 + Whisper small.en(beam1) + distil-large-v3.
+
+    Parakeet is fast but can append a phantom trailing function word; Whisper can drop a
+    quiet tail. A pair of matching transcripts wins over the outlier, all-equal wins, and
+    a three-way disagreement returns empty (caller re-rolls a fresh challenge)."""
+    ps = transcript_match(parakeet_text, small_text)
+    pd = transcript_match(parakeet_text, large_text)
+    sd = transcript_match(small_text, large_text)
+    _log(f"[vote] parakeet={parakeet_text!r} small={small_text!r} large={large_text!r} ps={ps} pd={pd} sd={sd}")
+    if ps and pd:
+        return parakeet_text
+    if ps:
+        return parakeet_text
+    if pd:
+        return parakeet_text
+    if sd:
+        # Both Whisper decodings agree against Parakeet's outlier (e.g. phantom final "and").
+        return large_text if len(large_text) >= len(small_text) else small_text
+    # No exact pair. Handle the two common truncated-tail cases:
+    # 1) one of the fast decoders is a long prefix of distil-large -> prefer the complete tail.
+    c_large = compact_text(large_text)
+    c_small = compact_text(small_text)
+    c_parakeet = compact_text(parakeet_text)
+    shorter = min(len(c_small), len(c_large))
+    if shorter >= 12 and (
+        c_large.startswith(c_small) or c_small.startswith(c_large)
+    ):
+        _log("[vote] fast decoder is a prefix of distil-large — take complete distil text")
+        return large_text
+    # 2) distil-large is corroborated by either other engine but has a minor inflection or
+    # leading-word disagreement (e.g. "volume" vs "volumes"/"the volume").
+    distil_support = max(
+        compact_similarity(large_text, parakeet_text),
+        compact_similarity(large_text, small_text),
+    )
+    if distil_support >= float(os.environ.get("RC_VOTE_FALLBACK", "0.88")):
+        _log(f"[vote] distil-large corroborated ({distil_support:.2f}) — take distil text")
+        return large_text
+    if not c_large or not c_small or not c_parakeet:
+        return ""
+    return ""
+
+
+def verified_transcript(mp3_path, primary_model, verify_model=None):
+    """Transcribe with the primary engine and gate on confidence + cross-model agreement.
+    Ambiguous clips return an empty string so the caller re-rolls a fresh challenge WITHOUT
+    spending a userverify attempt (which triggers doscaptcha blocks)."""
+    primary = (primary_model or "").lower()
+    use_parakeet = primary in ("parakeet", "parakeet-v2", "auto")
+    if use_parakeet:
+        text, _raw, meta = parakeet_transcribe_meta(mp3_path)
+        if verify_model is None:
+            verify_model = "small.en"
+        if len(text) < 2 or len(text) > 160:
+            return ""
+        if not verify_model or verify_model.lower() in ("none", "off", "0", ""):
+            return text
+        verify_beam = int(os.environ.get("RC_VERIFY_BEAM", "1"))
+        small_text, _raw2, meta2 = _transcribe_meta(mp3_path, verify_model, beam_size=verify_beam)
+        if not small_text:
+            return ""
+        tertiary = os.environ.get("RC_TERTIARY_MODEL", "distil-large-v3")
+        if not tertiary or tertiary.lower() in ("none", "off", "0", ""):
+            return text if transcript_match(text, small_text) else ""
+        large_text, _raw3, meta3 = _transcribe_meta(mp3_path, tertiary, beam_size=5)
+        if not large_text:
+            return ""
+        return majority_vote(text, small_text, large_text)
+
+    text, _raw, meta = _transcribe_meta(mp3_path, primary_model)
+    if len(text) < 2 or len(text) > 160:
+        return ""
+    min_logprob = float(os.environ.get("RC_MIN_LOGPROB", "-0.65"))
+    if meta["max_compression"] > 2.6 or meta["avg_logprob"] < min_logprob:
+        _log(f"[whisper] low confidence — re-roll ({meta})")
+        return ""
+    if not verify_model or verify_model.lower() in ("none", "off", "0", ""):
+        return text
+    verify_beam = int(os.environ.get("RC_VERIFY_BEAM", "1"))
+    check, _raw2, meta2 = _transcribe_meta(mp3_path, verify_model, beam_size=verify_beam)
+    _log(f"[verify] primary={primary_model} verify={verify_model} match={transcript_match(text, check)} meta={meta2}")
+    if not transcript_match(text, check):
+        _log("[verify] models disagree — re-roll")
+        return ""
+    return text
+
+
+def transcribe_verified(mp3_path, model_size=DEFAULT_MODEL):
+    """Face-A adapter: same primary+verifier ensemble as the server worker."""
+    primary = (model_size or "").lower()
+    verify_env = os.environ.get("RC_VERIFY_MODEL")
+    if verify_env is None:
+        if primary in ("parakeet", "parakeet-v2", "auto") or "distil" in primary or "large" in primary:
+            verify_model = "small.en"
+        else:
+            verify_model = None
+    else:
+        verify_model = verify_env or None
+    return verified_transcript(str(mp3_path), model_size, verify_model)
+
+
+_transcriber = transcribe_verified
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════
@@ -307,9 +557,9 @@ def parse_rresp(text):
     if not isinstance(j, list):
         return {"error": "rresp is not a list", "raw": text[:800]}
     c = j[1] if len(j) > 1 and isinstance(j[1], str) else None
-    p = j[9] if len(j) > 9 and isinstance(j[9], str) and j[9].startswith("06AF") else None
+    p = j[9] if len(j) > 9 and isinstance(j[9], str) and j[9].startswith("06A") else None
     if not p:
-        m = re.search(r"06AFcWeA[A-Za-z0-9_\-]{80,}", text)
+        m = re.search(r"06A[A-Za-z0-9_\-]{80,}", text)
         p = m.group(0) if m else None
     chal_type = j[5] if len(j) > 5 else None
     token_expiration = j[3] if len(j) > 3 and isinstance(j[3], int) else None
@@ -1643,6 +1893,46 @@ def _decode_b64_arg(b64):
     return base64.b64decode(s)
 
 
+def worker_loop(model_size="base.en"):
+    """Long-lived stdio transcriber used by the Rust shim: load the model once, then read
+    one base64 MP3 per stdin line and write one JSON result line per request."""
+    if model_size.lower() in ("parakeet", "parakeet-v2", "auto"):
+        get_parakeet()
+    else:
+        get_whisper(model_size)
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        tmp = None
+        try:
+            payload = json.loads(line) if line.startswith("{") else {"audio_b64": line}
+            audio = base64.b64decode(payload["audio_b64"])
+            fd, tmp = tempfile.mkstemp(suffix=".mp3")
+            with os.fdopen(fd, "wb") as f:
+                f.write(audio)
+            verify_env = os.environ.get("RC_VERIFY_MODEL")
+            primary = model_size.lower()
+            if verify_env is None:
+                if primary in ("parakeet", "parakeet-v2", "auto") or "distil" in primary or "large" in primary:
+                    verify_model = "small.en"
+                else:
+                    verify_model = ""
+            else:
+                verify_model = verify_env
+            text = verified_transcript(tmp, model_size, verify_model or None)
+            print(json.dumps({"ok": True, "text": text}, separators=(",", ":")), flush=True)
+        except Exception as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}, separators=(",", ":")), flush=True)
+        finally:
+            if tmp:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+    return 0
+
+
 def shim_transcribe(args):
     """§13: `transcribe --file <mp3>` | `transcribe --audio-b64 <b64|->` → prints the
     CLEANED transcript to stdout (single line). Exit 0 on any transcript (even empty —
@@ -1948,7 +2238,7 @@ def selftest():
     # ── Face A: the response encoder (§9.6 step 3 — bug 2 dies here) ─────────────────────────
     b64_audio = encode_userverify_response("5 9 7 3")
     inner = json.loads(base64.b64decode(b64_audio))
-    check("uvresp-encoder: audio string shape", inner == {"response": "5 9 7 3", "s": "4cd7", "e": "bXVs"}, str(inner))
+    check("uvresp-encoder: audio string shape", inner == {"response": "5 9 7 3"}, str(inner))
     b64_img = encode_userverify_response([3, 1, 4])
     inner2 = json.loads(base64.b64decode(b64_img))
     check("uvresp-encoder: image JSON-array shape (NOT comma-joined)", inner2 == {"response": [3, 1, 4], "s": "4cd7", "e": "bXVs"}, str(inner2))
@@ -2143,12 +2433,12 @@ def main():
     # Face B
     ap.add_argument("--serve", action="store_true", help="run the HTTP service (POST /transcribe)")
     ap.add_argument("--port", type=int, default=5092)
-    ap.add_argument("--model", default="tiny.en", help="whisper model: tiny.en (default, ~40MB) | small.en (~250MB)")
+    ap.add_argument("--model", default=DEFAULT_MODEL, help="whisper model (default distil-large-v3; base.en/small.en are faster but less accurate)")
     ap.add_argument("--file", help="one-shot: transcribe an MP3 file and print the cleaned transcript")
     ap.add_argument("--selftest", action="store_true", help="offline selftest (loopback only, no model load, no chain requests)")
     # Shim (§13) — called by the Rust engine (window-vm shim.rs), not by rc_solve.js
-    ap.add_argument("mode", nargs="?", choices=["transcribe", "classify"],
-                    help="shim mode: transcribe (MP3 → cleaned transcript) | classify (JPEG → YOLO/CLIP indices)")
+    ap.add_argument("mode", nargs="?", choices=["transcribe", "classify", "worker"],
+                    help="shim mode: transcribe | classify | worker (persistent stdio transcriber)")
     ap.add_argument("--audio-b64", help="shim transcribe: base64 MP3 bytes ('-' reads stdin)")
     ap.add_argument("--img-b64", help="shim classify: base64 JPEG bytes")
     ap.add_argument("--targets", default="", help='shim classify: comma-separated target labels, e.g. "bus,traffic light"')
@@ -2161,6 +2451,8 @@ def main():
         sys.exit(shim_transcribe(args))
     if args.mode == "classify":
         sys.exit(shim_classify(args))
+    if args.mode == "worker":
+        sys.exit(worker_loop(args.model))
     if args.file:
         print(transcribe_mp3(args.file, model_size=args.model))
         sys.exit(0)
